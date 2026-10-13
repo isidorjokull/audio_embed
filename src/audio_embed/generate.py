@@ -277,6 +277,12 @@ def kept_name(stem: str, prompt: str, taken: set[str], make: str = "variations")
     return f"{start} {n}.wav"
 
 
+def folder_name(name: str | None) -> str | None:
+    """A name as one folder directly inside the kept folder, or None when nothing usable is left of it."""
+    plain = " ".join(re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", name or "").split()).strip(". ")
+    return plain[:80] or None
+
+
 def describe(made: dict) -> str:
     """Where a clip came from, in a sentence or two, for its comment tag. A clip made from a clip tells the whole chain."""
 
@@ -547,8 +553,11 @@ class Generator:
                 found.append({**story, "id": story["clip"], "kept": kept if kept and Path(kept).is_file() else None})
         return sorted(found, key=lambda s: (s["made"], s["n"]))
 
-    def keep(self, clip_id: str) -> Path:
-        """Copy a clip into the kept folder under a new name, with its story as its comment tag."""
+    def keep(self, clip_id: str, into: str | None = None) -> Path:
+        """Copy a clip into the kept folder under a new name, with its story as its comment tag.
+
+        `into` names a folder directly inside the kept folder (the kind of sound, say), made if it is not there.
+        """
         clip, story = self.clip(clip_id), self.story(clip_id)
         if clip is None or story is None:
             raise RuntimeError("That clip is no longer in the cache. Generate it again.")
@@ -566,8 +575,13 @@ class Generator:
             )
             if result.returncode:
                 raise RuntimeError(f"ffmpeg failed: {result.stderr.strip()[:200]}")
-            target = self.keep_root / kept_name(story["name"], story["prompt"], {p.name for p in self.keep_root.iterdir()},
-                                                story.get("make", "variations"))
+            folder = self.keep_root / (folder_name(into) or "")
+            if folder != self.keep_root:
+                if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+                    raise RuntimeError(f"{folder} is in the way of a folder of that name.")
+                folder.mkdir(exist_ok=True)
+            target = folder / kept_name(story["name"], story["prompt"], {p.name for p in folder.iterdir()},
+                                        story.get("make", "variations"))
             # Opened so that an existing file is an error: nothing in the library is ever overwritten.
             with tagged.open("rb") as src, target.open("xb") as dst:
                 shutil.copyfileobj(src, dst)

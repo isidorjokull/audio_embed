@@ -251,6 +251,92 @@ def test_keeping_copies_a_clip_into_the_marked_folder_with_its_story(tmp_path):
     assert [c["kept"] for c in gen.clips_from(str(source))] == [str(kept), str(gen.keep_root / "Cmin 7th - slow shimmer 2.wav")]
 
 
+def test_a_clip_is_kept_in_a_folder_of_its_own_kind_inside_the_marked_one(tmp_path):
+    gen = generator(tmp_path)
+    source = tmp_path / "tone.wav"
+    write_wav(source)
+    first, second, third, fourth = made(gen, source, Ask(prompt="low hum", count=4))
+
+    kept = gen.keep(first["id"], into="Drone")
+    assert kept == gen.keep_root / "Drone" / "tone - low hum 1.wav"
+    assert gen.keep(first["id"], into="Texture") == kept  # already kept: it stays where it is
+    assert gen.keep(second["id"], into="Drone").name == "tone - low hum 2.wav"
+    # Numbers are counted within the folder, and a name can only ever be one folder, directly inside.
+    assert gen.keep(third["id"], into="Wind and weather") == gen.keep_root / "Wind and weather" / "tone - low hum 1.wav"
+    assert gen.keep(fourth["id"], into="../../Rain / hail: ..").parent.parent == gen.keep_root
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["data", "lib", "sa3", "tone.wav"]
+    assert [p.name for p in (tmp_path / "lib").iterdir()] == ["Generated"]
+
+
+@pytest.mark.parametrize("name, want", [
+    ("Drone", "Drone"),
+    ("Wind and weather", "Wind and weather"),
+    ("Rain / hail: heavy", "Rain hail heavy"),
+    ("../..", None),
+    (".hidden", "hidden"),
+    ("  ", None),
+    (None, None),
+])
+def test_folder_name_is_one_plain_name_or_none(name, want):
+    assert generate.folder_name(name) == want
+
+
+def test_nothing_is_kept_in_a_folder_of_its_kind_without_the_marker(tmp_path):
+    gen = generator(tmp_path)
+    source = tmp_path / "tone.wav"
+    write_wav(source)
+    (clip,) = made(gen, source)
+    (gen.keep_root / generate.MARKER).unlink()
+    with pytest.raises(RuntimeError, match="audio-embed generator"):
+        gen.keep(clip["id"], into="Drone")
+    assert list(gen.keep_root.iterdir()) == []
+
+
+def test_the_page_keeps_a_clip_under_its_sample_s_kind_of_sound_and_indexes_it_there(tmp_path, monkeypatch):
+    from starlette.testclient import TestClient
+
+    from audio_embed import server
+    from audio_embed.store import Store
+
+    class Clap:
+        name, sr, window_s, batch_size = "clap", 8000, 1.0, 2
+
+        def embed_text(self, texts):
+            return np.eye(len(texts), 4, dtype=np.float32)
+
+        def embed_audio(self, windows):  # every sound it hears is the first kind
+            return np.tile(np.eye(1, 4, dtype=np.float32), (len(windows), 1))
+
+    monkeypatch.setattr(server, "load_embedder", lambda name: Clap())
+    gen = generator(tmp_path)
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "categories.json").write_text(json.dumps(
+        [{"name": "Drone", "description": "a low drone"}, {"name": "Wind and weather", "description": "wind"}]))
+    generate.save(data / "settings.json", keep_root=gen.keep_root)
+    source = tmp_path / "lib" / "gale.wav"
+    write_wav(source)
+    Store(data / "index.db").put("clap", str(source), 1, 1.0, 1.0, [(0.0, 1.0)], np.eye(4, dtype=np.float32)[1:2])
+    (clip,) = made(gen, source, Ask(prompt="colder", count=1))
+    gen.start_from_text(Ask(prompt="a deep hum", count=1))
+    for _ in range(500):
+        if gen.clips_from(generate.FROM_TEXT):
+            break
+        time.sleep(0.01)
+    (worded,) = gen.clips_from(generate.FROM_TEXT)
+
+    page = TestClient(server.create_app(data / "index.db"))
+    kept = page.post(f"/api/generated/{clip['id']}/keep").json()
+    assert (kept["kept"], kept["folder"]) == ("gale - colder 1.wav", str(gen.keep_root / "Wind and weather"))
+    assert kept["not_indexed"] is None and kept["hit"]["name"] == "gale - colder 1"
+    again = page.post(f"/api/generated/{clip['id']}/keep").json()
+    assert (again["kept"], again["folder"]) == (kept["kept"], kept["folder"])
+    # A clip made from text alone has no sample, so it goes by what it sounds like itself.
+    assert page.post(f"/api/generated/{worded['id']}/keep").json()["folder"] == str(gen.keep_root / "Drone")
+    assert sorted(str(p.relative_to(gen.keep_root)) for p in gen.keep_root.rglob("*.wav")) == [
+        "Drone/a deep hum 1.wav", "Wind and weather/gale - colder 1.wav"]
+
+
 def test_nothing_is_kept_in_a_folder_without_the_marker(tmp_path):
     gen = generator(tmp_path)
     source = tmp_path / "tone.wav"

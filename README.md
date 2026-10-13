@@ -209,7 +209,9 @@ uv run audio-embed generator                                                    
 - **Generate from text**, next to the file count, makes clips from a description alone: whatever
   is in the search box becomes the prompt, and you pick a length and a model.
 - A new clip is temporary. **Keep** saves it as a WAV in the folder you named, with a comment
-  tag saying what it was made from, and adds it to the index. That folder is labelled
+  tag saying what it was made from, and adds it to the index. It goes into a folder there named
+  after the kind of sound its sample is (`Generated/Drone/`, `Generated/Ambience/`, ...; a clip
+  made from text alone goes by what it sounds like itself). The whole folder is labelled
   `source: generated`, so you can filter generated files in or out.
 - The tool writes into that folder only while it carries the marker file made by the command
   above, and it never overwrites or deletes anything there. Remove a clip you no longer want

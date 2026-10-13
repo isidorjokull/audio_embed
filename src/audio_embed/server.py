@@ -22,7 +22,7 @@ from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 
 from . import audio, classify, duplicates, facets, generate, labels, models, renders, search
-from .cli import LOCATIONS, common_root, index_folder, load_embedder, render_files
+from .cli import LOCATIONS, common_root, embed_file, index_folder, load_embedder, render_files
 from .feedback import Feedback
 from .hidden import Hidden
 from .outlines import Outlines, beside
@@ -180,6 +180,25 @@ class Library:
         index = facets.build(per_file)
         self._facets[id(matrix)] = (matrix, sounds, index)
         return sounds, index
+
+    def sound_for(self, sample: str | None, clip: Path) -> str | None:
+        """The sound category a generated clip is filed under: that of the library file it was made from.
+
+        A clip made from text alone, or from a file CLAP has not indexed, is heard by CLAP itself.
+        None when CLAP has indexed nothing or the clip is silent.
+        """
+        clap = self.matrices().get(classify.MODEL)
+        if clap is None:
+            return None
+        sounds, _ = self.filters(clap)
+        if sample in clap.paths:
+            return sounds[clap.paths.index(sample)]
+        embedder = self.embedder(classify.MODEL)
+        with self._model_lock:
+            vecs = embed_file(embedder, clip)[2]
+        if not len(vecs):
+            return None
+        return self.categories[classify.assign(search.unit_mean(vecs)[None], self._category_vectors)[0]][0]
 
     def embedder(self, name: str):
         with self._model_lock:
@@ -798,9 +817,17 @@ def create_app(db_path: Path) -> Starlette:
         return JSONResponse(audio.peaks(clip))
 
     def generated_keep(request):
-        """Copy a clip into the kept folder, then index that folder so the clip can be searched."""
+        """Copy a clip into the kept folder, under its kind of sound, then index that folder so the clip can be searched."""
+        clip_id = request.path_params["clip"]
+        clip, story = generator.clip(clip_id), generator.story(clip_id)
+        sound = None
+        if clip is not None and story is not None and not story.get("kept"):
+            try:
+                sound = library.sound_for(None if story["key"] == generate.FROM_TEXT else story["key"], clip)
+            except Exception:  # a clip whose kind cannot be told is kept in the top of the folder
+                pass
         try:
-            kept = generator.keep(request.path_params["clip"])
+            kept = generator.keep(clip_id, into=sound)
         except RuntimeError as e:
             return error(str(e), 409)
         hit, why = None, None

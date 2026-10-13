@@ -1090,3 +1090,36 @@ def test_songs_are_suggested_until_hidden_or_cleared(tmp_path):
     # Showing a hidden file that looks like a song settles it: it is not suggested again.
     hidden.show(paths[0])
     assert Hidden(tmp_path / "hidden.json").suggested(paths, durations) == [1]
+
+
+def test_a_generated_clip_is_filed_under_its_sample_s_sound_or_its_own(tmp_path):
+    import json
+
+    from audio_embed.server import Library
+
+    class Clap(FakeEmbedder):
+        name = "clap"
+
+        def embed_text(self, texts):
+            return np.array([unit(1, 0, 0), unit(0, 1, 0)])
+
+    db = tmp_path / "data" / "index.db"
+    db.parent.mkdir()
+    (db.parent / "categories.json").write_text(json.dumps(
+        [{"name": "Drone", "description": "a low drone"}, {"name": "Water", "description": "water"}]))
+    store = Store(db)
+    store.put("clap", "/lib/stream.wav", 1, 1.0, 1.0, [(0.0, 1.0)], np.array([unit(0, 1, 0)]))
+    store.put("gemma", "/lib/only gemma.wav", 1, 1.0, 1.0, [(0.0, 1.0)], np.array([unit(0, 1, 0)]))
+    clip = tmp_path / "clip.wav"
+    write_wav(clip, 1, seconds=1.0)  # the stand-in hears every clip as the first category
+
+    served = Library(db)
+    served._embedders["clap"] = Clap()
+    assert served.sound_for("/lib/stream.wav", clip) == "Water"  # its sample's, whatever the clip sounds like
+    assert served._embedders["clap"].calls == 0
+    assert served.sound_for(None, clip) == "Drone"  # from text alone: its own
+    assert served.sound_for("/lib/only gemma.wav", clip) == "Drone"  # a sample CLAP never heard: its own
+    silent = tmp_path / "silent.wav"
+    with wave.open(str(silent), "wb") as f:
+        f.setnchannels(1), f.setsampwidth(2), f.setframerate(8000), f.writeframes(bytes(16000))
+    assert served.sound_for(None, silent) is None
