@@ -4,10 +4,19 @@ Embeddings are deliberately not used. They cannot tell two adjacent notes of
 the same bass patch apart, so "sounds almost identical" produced false matches
 on real sample packs. Comparing contents is never wrong: files are grouped by
 size, and only files that share a size with another are read and hashed.
+
+The extra copies can be moved to the Trash from the page, the one way this tool
+ever takes a file out of the library. It is done only on the user's word, never to
+the last copy of a set, and only once the copy that stays has been read again and
+found identical. A file goes to the Trash, so Finder can put it back.
 """
 
 import hashlib
 import os
+import shutil
+import subprocess
+
+from .audio import is_local
 
 Stamp = tuple[str, int, float]  # path, size, modification time
 
@@ -50,3 +59,59 @@ def groups(paths: list[str], known: dict[Stamp, str] | None = None) -> list[tupl
             by_content.setdefault(known[stamp], []).append(position)
         found += [(positions, size) for positions in by_content.values() if len(positions) > 1]
     return sorted(found, key=lambda group: (-group[1] * (len(group[0]) - 1), group[0][0]))
+
+
+def removable(sets: list[list[str]], chosen: set[str], read=digest) -> tuple[dict[str, str], dict[str, str]]:
+    """Which of the chosen files may go to the Trash, as {path: the copy that stays}, and {path: why not} for the rest.
+
+    `sets` are the sets of identical files as paths. Every file is read again now: a set must keep at least one copy
+    that is on this Mac, and a chosen file must still be identical to it. An online-only file is never chosen,
+    since its contents cannot be compared.
+    """
+    ok, refused = {}, {}
+    placed = set()
+    for paths in sets:
+        mine = [path for path in paths if path in chosen]
+        if not mine:
+            continue
+        placed.update(mine)
+        stays = [path for path in paths if path not in chosen]
+        if not stays:
+            refused.update({path: "Every copy was picked. At least one must stay." for path in mine})
+            continue
+        keeper = next((path for path in stays if is_local(path)), None)
+        if keeper is None:
+            refused.update({path: "No copy that stays is on this Mac to compare with." for path in mine})
+            continue
+        try:
+            kept = read(keeper)
+        except OSError:
+            refused.update({path: "The copy that stays could not be read." for path in mine})
+            continue
+        for path in mine:
+            if not is_local(path):
+                refused[path] = "It is online-only, so it cannot be compared."
+                continue
+            try:
+                same = read(path) == kept
+            except OSError:
+                same = False
+            if same:
+                ok[path] = keeper
+            else:
+                refused[path] = "It is no longer identical to the copy that stays."
+    refused.update({path: "It is not one of a set of identical files." for path in chosen - placed})
+    return ok, refused
+
+
+def trash(paths: list[str]) -> list[str]:
+    """Move files to the Trash, where Finder can put them back. Gives the ones that are gone from where they were."""
+    if not paths:
+        return []
+    if shutil.which("trash"):  # macOS 15 and later
+        subprocess.run(["trash", *paths], capture_output=True)
+    else:
+        for path in paths:
+            script = 'on run argv\ntell application "Finder" to delete (POSIX file (item 1 of argv) as alias)\nend run'
+            subprocess.run(["osascript", "-e", script, path], capture_output=True)
+    return [path for path in paths if not os.path.lexists(path)]

@@ -74,6 +74,16 @@ class Collections:
             if os.readlink(link) == str(path):
                 link.unlink()
 
+    def repoint(self, old: str, new: str) -> None:
+        """Point every shortcut to `old` at `new` instead, in every collection: `old` is gone and `new` is the same file."""
+        for name, _ in self.names():
+            for link in self._links(name):
+                if os.readlink(link) != old:
+                    continue
+                link.unlink()
+                if new not in self.paths(name):
+                    link.symlink_to(new)
+
 
 class Moods:
     """Mood words mapped to a description that finds them, e.g. tense -> "tense, unsettling, eerie atmosphere"."""

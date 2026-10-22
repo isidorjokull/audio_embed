@@ -575,6 +575,42 @@ def create_app(db_path: Path) -> Starlette:
             "spare_bytes": sum(size * (len(positions) - 1) for positions, size in found),
         })
 
+    async def duplicates_trash(request):
+        """Move chosen copies of identical files to the Trash ({"ids": [...]}), keeping at least one of every set.
+
+        Each is read again first and must still be identical to a copy that stays (see `duplicates.removable`).
+        Shortcuts to a copy that went now point at the one that stayed, and it leaves the index.
+        """
+        body = await request.json()
+        widest = library.widest()
+        if widest is None:
+            return error("The index is empty.", 400)
+        _, matrix = widest
+        try:
+            asked = {int(i) for i in body.get("ids") or []}
+        except (TypeError, ValueError):
+            return error("Pick files by their ids.", 400)
+        by_path = {str(library.path_of(i)): i for i in asked if library.path_of(i) is not None}
+        found = library.duplicates(matrix)
+        sets = [[matrix.paths[i] for i in positions] for positions, _ in found]
+        size_of = {matrix.paths[i]: size for positions, size in found for i in positions}
+        ok, refused = duplicates.removable(sets, set(by_path))
+        gone = duplicates.trash(list(ok))
+        refused.update({path: "The Trash would not take it." for path in ok if path not in gone})
+        for path in gone:
+            collections.repoint(path, ok[path])
+        if gone:
+            store = Store(db_path)
+            for model in library.matrices():
+                store.remove(model, gone)
+            with library._lock:
+                library._loaded_at = 0.0  # the next request re-reads the index instead of waiting its turn
+        return JSONResponse({
+            "trashed": [by_path[path] for path in gone],
+            "freed": sum(size_of.get(path, 0) for path in gone),
+            "refused": [{"id": by_path[path], "why": why} for path, why in refused.items()],
+        })
+
     def hidden_counts() -> dict:
         """How many indexed files are hidden, and how many more look like songs."""
         widest = library.widest()
@@ -892,6 +928,7 @@ def create_app(db_path: Path) -> Starlette:
         Route("/api/collections/{name}", collection_change, methods=["POST"]),
         Route("/api/collections/{name}/reveal", collection_reveal, methods=["POST"]),
         Route("/api/duplicates", duplicate_files),
+        Route("/api/duplicates/trash", duplicates_trash, methods=["POST"]),
         Route("/api/hidden", hidden_files),
         Route("/api/hidden", hidden_change, methods=["POST"]),
         Route("/api/songs", song_files),

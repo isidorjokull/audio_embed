@@ -14,7 +14,7 @@ from audio_embed.store import Store
 
 
 class Fake:
-    name, sr, window_s, batch_size = "fake", 8000, 1.0, 2
+    name, sr, window_s, batch_size = "clap", 8000, 1.0, 2  # listed as CLAP, the model results are shown for
 
     def embed_audio(self, windows):
         return np.tile(np.array([1, 0, 0], dtype=np.float32), (len(windows), 1))
@@ -74,3 +74,82 @@ def test_a_run_can_be_stopped_from_the_page(site, monkeypatch):
     assert site.page.post("/api/generate/known/stop").json() == {"stopping": True}
     assert site.page.post("/api/generate/unknown/stop").status_code == 404
     assert calls == ["known", "unknown"]
+
+
+@pytest.fixture
+def copies(site, monkeypatch):
+    """The bench library with a set of three identical files and a pair, and a Trash that is a list."""
+    import shutil
+
+    from audio_embed import duplicates
+
+    lib = site.lib
+    for name in ["a/kick.wav", "b/kick.wav", "c/kick.wav"]:
+        write_wav(lib / name, 60)
+    write_wav(lib / "a/snare.wav", 200, seconds=1.5)
+    shutil.copy(lib / "a/snare.wav", lib / "b/snare.wav")
+    site.reindex()
+    site.page = TestClient(server.create_app(site.data / "index.db"))  # one that has read the index with the copies in it
+    binned = []
+
+    def trash(paths):
+        for path in paths:
+            binned.append(path)
+            Path(path).unlink()
+        return paths
+
+    monkeypatch.setattr(duplicates, "trash", trash)
+    site.binned = binned
+    site.id = lambda name: site.file_id(lib / name)
+    return site
+
+
+def test_chosen_copies_go_to_the_trash_and_leave_the_index(copies):
+    site = copies
+    site.page.post("/api/collections/Kit", json={"id": site.id("b/kick.wav"), "keep": True})
+    said = site.page.post("/api/duplicates/trash", json={"ids": [site.id("b/kick.wav"), site.id("c/kick.wav")]}).json()
+    assert sorted(Path(p).relative_to(site.lib).as_posix() for p in site.binned) == ["b/kick.wav", "c/kick.wav"]
+    assert said["freed"] == 2 * (site.lib / "a/kick.wav").stat().st_size and said["refused"] == []
+    # The collection now points at the copy that stayed, and the copies that went are no longer listed anywhere.
+    assert [hit["name"] for hit in site.page.get("/api/collections/Kit").json()["hits"]] == ["kick"]
+    assert site.page.get("/api/collections/Kit").json()["missing"] == 0
+    names = [hit["folder"] + "/" + hit["name"] for s in site.page.get("/api/duplicates").json()["sets"] for hit in s["hits"]]
+    assert names == ["a/snare", "b/snare"]
+    paths = [p for p, in Store(site.data / "index.db").db.execute(
+        "SELECT f.path FROM files f JOIN indexed i ON i.file_id = f.id")]
+    assert str(site.lib / "b/kick.wav") not in paths and str(site.lib / "a/kick.wav") in paths
+
+
+def test_the_last_copy_of_a_set_never_goes(copies):
+    site = copies
+    said = site.page.post("/api/duplicates/trash", json={"ids": [site.id("a/snare.wav"), site.id("b/snare.wav")]}).json()
+    assert site.binned == [] and said["trashed"] == []
+    assert {r["why"] for r in said["refused"]} == {"Every copy was picked. At least one must stay."}
+
+
+def test_a_copy_that_changed_since_it_was_listed_is_kept(copies):
+    site = copies
+    site.page.get("/api/duplicates")  # listed while identical
+    with open(site.lib / "c/kick.wav", "r+b") as f:
+        f.seek(100)
+        f.write(b"\x01\x02")
+    said = site.page.post("/api/duplicates/trash", json={"ids": [site.id("c/kick.wav")]}).json()
+    assert site.binned == [] and said["refused"][0]["why"] == "It is no longer identical to the copy that stays."
+
+
+def test_a_file_that_is_not_a_copy_of_anything_is_never_trashed(copies):
+    site = copies
+    said = site.page.post("/api/duplicates/trash", json={"ids": [site.file_id(site.files["rain"])]}).json()
+    assert site.binned == [] and said["refused"][0]["why"] == "It is not one of a set of identical files."
+
+
+def test_an_online_only_copy_is_never_trashed(copies):
+    from audio_embed import duplicates
+
+    site = copies
+    sets = [[str(site.lib / "a/kick.wav"), str(site.lib / "b/kick.wav")]]
+    (site.lib / "b/kick.wav").write_bytes(b"")  # what Dropbox leaves of a file that went online-only
+    ok, refused = duplicates.removable(sets, {str(site.lib / "b/kick.wav")})
+    assert ok == {} and "online-only" in refused[str(site.lib / "b/kick.wav")]
+    ok, refused = duplicates.removable(sets, {str(site.lib / "a/kick.wav")})
+    assert ok == {} and "No copy that stays" in refused[str(site.lib / "a/kick.wav")]

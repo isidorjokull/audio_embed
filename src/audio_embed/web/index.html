@@ -217,6 +217,18 @@
   .votes .keep-clip:hover { border-color: var(--dim); background: var(--raised); }
   .votes .keep-clip:disabled { color: var(--dim); cursor: default; border-color: var(--rule); background: none; }
 
+  /* Ticking copies of identical files to move to the Trash. */
+  .pick { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: pointer; vertical-align: -2px; }
+  .pick:disabled { cursor: default; opacity: .35; }
+  .hit.picked { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+  .pick-bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin: 14px 0 0; padding: 10px 14px; background: var(--panel); border: 1px solid var(--rule); border-radius: 8px; box-shadow: var(--lit), var(--cast); }
+  .pick-bar[hidden] { display: none; }
+  .pick-bar.asking { border-color: var(--accent-ink); }
+  .pick-says { flex: 1 1 20ch; font-size: 14px; }
+  .pick-go { flex: none; padding: 6px 16px; background: var(--accent); color: var(--on-accent); border: 0; border-radius: 5px; font-weight: 600; }
+  .pick-go:hover { background: var(--accent-lit); }
+  .pick-go:disabled { opacity: .55; cursor: default; }
+
   .start { margin-top: 36px; }
   .start p { margin: 0 0 12px; color: var(--dim); }
   .start ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
@@ -754,20 +766,118 @@ function showDuplicates() {
     if (mine !== ticket) return;
     if (!body.set_count) { note.textContent = 'No identical files found.'; return; }
     note.textContent = `${body.set_count.toLocaleString()} sets of byte-for-byte identical files. Removing the ${body.spare_files.toLocaleString()} extra copies would free ${megabytes(body.spare_bytes)}.`
-      + ' Nothing is deleted from here: use Show in Finder and decide for yourself.'
+      + ' Tick the copies to remove (shift-click ticks a run of them, X ticks the current one) and move them to the Trash. One copy of every set always stays.'
       + (body.set_count > body.sets.length ? ` Showing the ${body.sets.length} sets that waste the most space.` : '');
+    const picker = picking(note);
+    column.append(picker.bar);
     const every = [];
     for (const set of body.sets) {
       column.append(el('p', { className: 'set-head' }, `${set.hits.length} identical files, ${megabytes(set.bytes_each)} each`));
       const list = el('ol', { className: 'hits' });
       // The full folder is shown here, since telling the copies apart is the point.
-      const items = set.hits.map((hit, i) => row(listed(hit, { near: hit.folder }), i + 1, null));
+      const items = set.hits.map((hit, i) => row(listed(hit, { near: hit.folder, bytes: set.bytes_each }), i + 1, null));
       list.append(...items);
       column.append(list);
+      picker.add(items);
       every.push(...items);
     }
     waveforms(every);
   }).catch(() => { if (mine === ticket) note.textContent = 'The search server is not responding. Start it again with "uv run audio-embed serve".'; });
+}
+
+// Ticking copies of identical files and moving them to the Trash. The last copy of a set left unticked cannot be
+// ticked, and the server checks the same again, reading every file, before anything moves.
+let pick = null;   // the duplicate view's picker while it is showing, for the X key
+function picking(note) {
+  const chosen = new Set();       // the rows ticked
+  const sets = [];                // the rows of each set
+  let last = null;                // the box ticked last, for shift-clicks
+  const says = el('span', { className: 'pick-says' });
+  const go = el('button', { type: 'button', className: 'pick-go' }, 'Move to the Trash');
+  // Clears the ticks, or while asking, goes back to them.
+  const cancel = plain('Clear', () => { if (!asking) [...chosen].forEach((item) => tick(item, false)); show(); });
+  const bar = el('div', { className: 'pick-bar', hidden: true }, says, go, cancel);
+  const bytes = () => [...chosen].reduce((sum, item) => sum + item._hit.bytes, 0);
+  let asking = false;
+
+  const show = () => {
+    asking = false;
+    bar.hidden = !chosen.size;
+    bar.classList.remove('asking');
+    says.textContent = `${chosen.size.toLocaleString()} picked, ${megabytes(bytes())}`;
+    go.textContent = 'Move to the Trash';
+    cancel.textContent = 'Clear';
+    // A set keeps one copy: once all but one are ticked, the last box is shut.
+    for (const items of sets) {
+      const open = items.filter((item) => item.isConnected && !chosen.has(item));
+      for (const item of items) {
+        const box = item.querySelector('.pick');
+        if (!box) continue;
+        box.disabled = !chosen.has(item) && open.length === 1;
+        box.title = box.disabled ? 'One copy of every set stays' : 'Pick this copy to move to the Trash';
+      }
+    }
+  };
+  const tick = (item, on) => {
+    const box = item.querySelector('.pick');
+    // Never the last copy of its set that would stay (a moved copy does not stay).
+    if (!box || (on && item._set.every((other) => other === item || chosen.has(other) || !other.isConnected))) return;
+    on ? chosen.add(item) : chosen.delete(item);
+    box.checked = on;
+    item.classList.toggle('picked', on);
+  };
+  const toggle = (item) => { tick(item, !chosen.has(item)); show(); };
+  const add = (items) => {
+    sets.push(items);
+    for (const item of items) {
+      item._set = items;
+      const box = el('input', { type: 'checkbox', className: 'pick', ariaLabel: `Pick ${item._hit.folder}/${item._hit.name}` });
+      box.onclick = (e) => {
+        const all = sets.flat().filter((other) => other.isConnected);
+        if (e.shiftKey && last && last !== item) {
+          // A run of boxes from the last one ticked, each ticked the way this one now is.
+          const [a, b] = [all.indexOf(last), all.indexOf(item)].sort((x, y) => x - y);
+          all.slice(a, b + 1).forEach((other) => tick(other, box.checked));
+        } else tick(item, box.checked);
+        box.checked = chosen.has(item);
+        last = item;
+        show();
+      };
+      item.querySelector('.rank').replaceChildren(box);
+    }
+    show();
+  };
+  go.onclick = () => {
+    if (!asking) {
+      // Asked once more in words, since this is the one thing here that takes files away.
+      asking = true;
+      bar.classList.add('asking');
+      says.textContent = `Move ${chosen.size.toLocaleString()} ${chosen.size === 1 ? 'file' : 'files'} (${megabytes(bytes())}) to the Trash? The copies you did not pick stay where they are.`;
+      go.textContent = `Yes, move ${chosen.size === 1 ? 'it' : 'them'}`;
+      cancel.textContent = 'Cancel';
+      go.focus();
+      return;
+    }
+    go.disabled = true;
+    says.textContent = 'Checking each copy again and moving it';
+    const byId = new Map([...chosen].map((item) => [item._hit.id, item]));
+    fetch('/api/duplicates/trash', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [...byId.keys()] }) })
+      .then(async (r) => ({ ok: r.ok, body: await r.json() })).then(({ ok, body: done }) => {
+        go.disabled = false;
+        if (!ok) { says.textContent = done.error; return; }
+        for (const id of done.trashed) {
+          const item = byId.get(id);
+          chosen.delete(item);
+          settled(item, `In the Trash: ${item._hit.folder}/${item._hit.name}`);
+        }
+        for (const { id } of done.refused) tick(byId.get(id), false);
+        show();
+        note.textContent = `Moved ${done.trashed.length.toLocaleString()} ${done.trashed.length === 1 ? 'file' : 'files'} to the Trash, freeing ${megabytes(done.freed)}. Finder can put them back.`
+          + (done.refused.length ? ` ${done.refused.length} stayed: ${done.refused.map(({ id, why }) => `${byId.get(id)._hit.name}: ${why}`).join(' ')}` : '');
+      }).catch(() => { go.disabled = false; says.textContent = 'The search server is not responding.'; });
+  };
+  pick = { bar, add, toggle };
+  return pick;
 }
 
 // ---------- hiding files from every search
@@ -1706,6 +1816,10 @@ document.addEventListener('keydown', (e) => {
     if (item) hide(item._hit);
   }
   else if ((e.key === 'r' || e.key === 'R') && steer && searching()) run();
+  else if ((e.key === 'x' || e.key === 'X') && query?.kind === 'duplicates' && pick) {
+    const item = document.activeElement.closest?.('.hit') || document.querySelector('.hit.current');
+    if (item) pick.toggle(item);
+  }
   else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     const here = document.activeElement.closest?.('.hits');
     const list = here || document.querySelector('.hit.current')?.closest('.hits') || document.querySelector('.hits');
