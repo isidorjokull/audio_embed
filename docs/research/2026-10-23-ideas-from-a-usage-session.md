@@ -1,0 +1,203 @@
+# Ideas from a usage session: findings
+
+Researched 2026-10-23, overnight, from the list in `festure_ideas.md`. **No model was loaded**
+(the user's instruction for the night): no CLAP, no EmbeddingGemma, no Stable Audio 3. What
+was measured used signal processing only (FFTs, Essentia's key and beat trackers), reading
+the library and the index without writing to either. The scripts are in `scripts/` next to
+this file.
+
+How sure each finding is:
+
+- **Measured**: run here, on the user's own library, with the numbers given.
+- **Verified**: read at the primary source (code or official documentation).
+- **Inferred**: concluded from reading code, not run.
+- **Not measured**: needs a model to run, so it waits for a go-ahead.
+
+---
+
+## Generated clips that clip
+
+**Found (measured).** 24 of the 36 clips in `data/generating/` peaked at exactly 0 dBFS, one
+with 164,841 samples at full scale. Stable Audio 3's own writer (`save_wav` in
+`scripts/sa3_mlx.py`) does `np.clip(audio, -1.0, 1.0)` before converting to 16-bit, so any
+overshoot of the decoder is cut off flat (verified). Upstream knows the decoder overshoots:
+the checkout's latest merge is "bake output limiter into SAME decoders", for the TFLite build
+only (verified, `git log`).
+
+**Done.** `sa3_float.py` runs the checkout's script unchanged except for that one function,
+which now writes 32-bit float, and `splice.fit` turns a clip that goes past full scale down
+as a whole, to 0.3 dB below it. The checkout itself is not touched. Tested with a stand-in
+for Stable Audio 3 that returns audio 5 dB over, through the real runner: the kept file
+peaks at -0.3 dBFS with no flat tops (measured). The real script loads through the runner
+and its writer is swapped (verified, without calling its `main`).
+
+**Still to hear.** One real generation, to confirm by ear. A clip turned down is quieter than
+its sample by the amount it went over; if that is a nuisance, a gentle limiter on the peaks
+only is the alternative.
+
+---
+
+## Can we tell what key a sample is in?
+
+Ground truth: 1,098 indexed files have a key in their name. 700 that are on this Mac were
+used: 588 passages (loops, phrases) and 112 single notes (one-shots under 4 s).
+
+**A bug found on the way (fixed).** `labels.py` dropped the mode when it was a word of its
+own: "Anarchy Reese F# Minor" was filed as the key F# (major), and "C Major" was not read at
+all. 78 indexed names are affected. Fixed in this branch; `audio-embed labels` reads them
+again.
+
+**Results (measured).** "Tonic right" is the root note, major or minor aside. "Exact" counts
+only files whose name says minor.
+
+| Method | Single notes: pitch class right | Passages: tonic right | Most sure quarter: tonic right | Exact, minor named |
+|---|---|---|---|---|
+| Own FFT chroma, Krumhansl profile | 70% | 48% | 54% | 35% |
+| Essentia `KeyExtractor`, `edma` profile | 73% | 55% | 73% | 42% |
+| Essentia, `bgate` | 73% | 52% | 63% | 40% |
+| Essentia, `shaath` | 73% | 53% | 69% | 36% |
+| Essentia, `temperley` | 69% | 36% | 35% | 20% |
+
+Most wrong answers are a fifth away or the relative major/minor, the usual confusions. The
+first version of the FFT chroma used a log scale and got single notes right only 37% of the
+time: the noise floor of the many high-frequency bins outweighed the notes.
+
+**In short.** Good enough to *suggest* a key, not to state one. Shown only where the
+detector is sure (about three in four right for the top quarter), labelled "estimated",
+and never over a key in the file's name. It means nothing for most of the library (foley,
+impacts, noise), so it should only be offered for tonal material. Essentia is a large
+dependency (47 MB installed; wheels for this Mac exist, measured); the own FFT version is 40 lines of NumPy
+and about 10 points worse. Like outlines, an estimate needs the audio, so it would be stored
+beside the index, not in `labels` (which `audio-embed labels` rebuilds from names alone).
+
+**Decision needed:** worth adding as an "estimated key" filter for tonal files, and if so,
+Essentia or the plain version?
+
+---
+
+## Can Stable Audio 3 follow a tempo?
+
+**Verified.** There is no tempo input. The official prompt guide (`docs/guides/prompting.md`
+in the checkout) lists "BPM — Specify tempo, e.g. *120 BPM*" as one of the things to put in
+a music or stem prompt, and the README's examples end prompts with "124 BPM". Nothing
+published says how closely it follows.
+
+**The measuring tool (measured).** To test adherence, a tempo has to be read off the clips
+it makes. Essentia's beat tracker, on 400 of the user's loops with a tempo in the name: 51%
+within 4% of the named tempo, 65% counting double, half or triple time as right; median
+error 2.5%. Many of those loops are pads and drones with no clear beat, so drum-led clips
+will read better.
+
+**Not measured: the experiment, once a model may run.** Generate 4 clips each at 90, 120 and
+140 BPM, with a drum-led prompt and with a pad prompt, from text and as variations of a loop
+with a known tempo. Read each with the beat tracker. About 15 minutes of generating.
+
+**Inferred: why a loop cannot simply be made "at 120 BPM".** Stable Audio 3 works in steps of
+4096 samples (92.9 ms). A 4/4 bar at 120 BPM is 2.000 s, which is 21.5 steps, so a one-bar
+loop comes out 1.950 s or 2.043 s long: 2.2% off the tempo, which drifts audibly against a
+grid within a few bars. Two ways round it:
+1. Make the clip a little longer than needed and cut the loop to the exact bar length
+   (the loop's join is already made by `splice.py`, so its length is ours to choose).
+2. Time-stretch the finished clip to the exact tempo. This Mac's ffmpeg has `atempo` but not
+   the better `rubberband` filter (measured). A 2% stretch is hard to hear on most material.
+
+---
+
+## Reusing a seed
+
+**Verified, from `sa3_mlx.py`.** The seed draws the starting noise, of shape
+`(1, 256, T_lat)` where `T_lat` depends only on `--seconds`. So:
+
+- The same seed with another prompt, prompt strength, "avoid", model or distance starts from
+  the **same** noise: the clip stays a close relative. For variations, distance sets how much
+  of that noise is mixed with the sample (`init * (1 - σ) + noise * σ`), so the same seed at a
+  different distance is closely related too.
+- The same seed at **another length** draws noise of another shape: a different clip.
+- Within a run, clip *n* now gets seed + *n* - 1, so a run with a reused seed is reproducible.
+
+**Done.** "Same seed" on a clip row. Every kept file's comment tag already carried its seed.
+
+---
+
+## Sorting by instrument
+
+**Ground truth (measured, from names and folders):** drums 12,928, bass 4,231, strings 1,844,
+synth 1,691, piano 932, vocal 766, organ 434, guitar 244, bell 181, choir 153, cello 92 files.
+
+**Not measured.** CLAP zero-shot: the audio vectors are already in the index, so only the
+text side ("the sound of a cello") needs the model. `scripts/instruments_clap.py` is written
+and dry-run (random text vectors, to check that it reads the index read-only and runs) and
+reports, per instrument, the AUC against the named files and the precision of the top 100
+and top 500. It takes a minute once CLAP may load. The sound categories in `classify.py` came
+out of the same kind of measurement.
+
+If CLAP is weak on some instruments, the alternative is a tagger trained on AudioSet's
+instrument classes (PANNs, EfficientAT, BEATs). That is a new model to index the whole library
+with again, so worth it only if CLAP falls short.
+
+---
+
+## Generating from a collection
+
+Stable Audio 3 takes text and one audio file, not an embedding, so an average vector cannot be
+handed to it. What the average, the max and the min *can* do is search:
+
+**Done.** A collection's view has "Similar: Typical of it / Like any of its files / Like all of
+its files". Typical is the mean of its files' vectors; "any" scores each window by the closest
+file of the collection (the max), "all" by the farthest (the min). Its own files are left out.
+
+Ways to then *generate* from a collection, simplest first:
+
+1. **From its most typical file.** The member closest to the collection's mean, used as the
+   sample. No new code beyond picking it.
+2. **From a prompt the collection suggests.** Score a vocabulary of descriptions (the sound
+   categories, the instrument list, mood words) against the collection's mean with CLAP's
+   text side, and offer the best few words as the prompt. Needs CLAP's text model at runtime,
+   which the server already loads.
+3. **From an adapter trained on it.** A collection is exactly the training set the planned
+   per-kind LoRA adapters need (see `docs/superpowers/specs/2026-10-08-adapters-design.md`).
+   "Train an adapter on this collection" is the strongest form, and the most work.
+
+**Decision needed:** which of these to build first.
+
+---
+
+## Naming of kept clips
+
+Now: `<sample> - <first 8 words of the prompt> <n>.wav`, or `<sample> - loop <n>.wav` (and
+"redone", "longer", "variation") when there was no prompt. A loop *with* a prompt loses the
+word "loop". On the page, a clip is "Variation 3", "Loop 2", numbered within the view.
+
+Options, to choose from or mix:
+
+- **Say what was made, always:** `gale - loop - colder 1.wav`.
+- **Lead with the kind of sound** (already the folder it lands in): `Wind - gale - colder 1.wav`.
+- **Add the seed**, so a name finds its siblings: `gale - colder - s1581158491.wav`.
+- **Shorter prompt words** (3 or 4 instead of 8), or the prompt's nouns only.
+- **On the page**, name a clip by its prompt instead of "Variation 3".
+
+**Decision needed:** the user's choice.
+
+---
+
+## Suggested tags for generated clips
+
+The `tags` table is for hand-made labels only, and the page may write to the index only when
+it keeps a clip. So suggestions would be offered *before* keeping, as chips to switch on, and
+written with the kept file. Sources for suggestions, no new model needed: the sample's own
+tags; the prompt's words that match an existing tag or category; the clip's CLAP sound
+category (already worked out to choose its folder).
+
+**Decision needed:** what tags are for in the user's work (a few broad ones, or many
+specific), which decides how many to suggest.
+
+---
+
+## Out of scope, noted
+
+- **A synth patch from a sound.** Commercial: Sonic Charge's Synplant 2 ("Genopatch") makes a
+  patch for its own synth from a sample. Research calls it sound matching; no open tool makes
+  patches for common synths reliably.
+- **MIDI instead of audio.** Not generation, but close and local: audio-to-MIDI transcription
+  (Spotify's open-source Basic Pitch) could export a MIDI file of a tonal loop, to play with
+  another instrument in a DAW.
