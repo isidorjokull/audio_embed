@@ -220,6 +220,14 @@ class Library:
                 return Path(matrix.paths[matrix.ids.index(file_id)])
         return None
 
+    def id_of(self, path: str) -> int | None:
+        """The file id of an indexed path, from the first model that has it."""
+        for matrix in self.matrices().values():
+            _, where = self.vectors(matrix)
+            if path in where:
+                return matrix.ids[where[path]]
+        return None
+
     def entry(self, file_id: int) -> tuple[str, Matrix, int] | None:
         """(model, matrix, position) of an indexed file, from the first model that has it."""
         for name, matrix in self.matrices().items():
@@ -503,6 +511,16 @@ def create_app(db_path: Path) -> Starlette:
     def collection_list(request):
         return JSONResponse([{"name": name, "count": count} for name, count in collections.names()])
 
+    def collection_members(request):
+        """Which collections every indexed file is in, as {file id: [collection names]}."""
+        members: dict[int, list[str]] = {}
+        for name, _ in collections.names():
+            for path in collections.paths(name):
+                file_id = library.id_of(path)
+                if file_id is not None:
+                    members.setdefault(file_id, []).append(name)
+        return JSONResponse({str(file_id): names for file_id, names in members.items()})
+
     def collection_files(request):
         name = clean_name(request.path_params["name"])
         widest = library.widest()
@@ -737,6 +755,9 @@ def create_app(db_path: Path) -> Starlette:
             "id": story["clip"], "n": story["n"], "seconds": story.get("length", story["seconds"]),
             "prompt": story["prompt"], "make": make, "distance": story["distance"] if varied else None,
             "kept": Path(story["kept"]).name if story.get("kept") else None,
+            # The kept copy as a library file, once it is indexed, so the page can treat it as one.
+            "file": library.id_of(story["kept"]) if story.get("kept") else None,
+            "seed": story.get("seed"),
         }
 
     def generated_from(request):
@@ -860,6 +881,7 @@ def create_app(db_path: Path) -> Starlette:
         Route("/api/reveal/{file_id:int}", reveal, methods=["POST"]),
         Route("/api/feedback", vote, methods=["POST"]),
         Route("/api/collections", collection_list),
+        Route("/api/memberships", collection_members),
         Route("/api/collections/{name}", collection_files),
         Route("/api/collections/{name}", collection_change, methods=["POST"]),
         Route("/api/collections/{name}/reveal", collection_reveal, methods=["POST"]),

@@ -331,6 +331,10 @@ def test_the_page_keeps_a_clip_under_its_sample_s_kind_of_sound_and_indexes_it_t
     assert kept["not_indexed"] is None and kept["hit"]["name"] == "gale - colder 1"
     again = page.post(f"/api/generated/{clip['id']}/keep").json()
     assert (again["kept"], again["folder"]) == (kept["kept"], kept["folder"])
+    # Listed again, the kept clip says which library file it now is, so it can be found similar to or shown in Finder.
+    source_id = Store(data / "index.db").db.execute("SELECT id FROM files WHERE path = ?", (str(source),)).fetchone()[0]
+    (listed,) = page.get(f"/api/generated?from={source_id}").json()["clips"]
+    assert (listed["file"], listed["seed"]) == (kept["hit"]["id"], gen.story(clip["id"])["seed"])
     # A clip made from text alone has no sample, so it goes by what it sounds like itself.
     assert page.post(f"/api/generated/{worded['id']}/keep").json()["folder"] == str(gen.keep_root / "Drone")
     assert sorted(str(p.relative_to(gen.keep_root)) for p in gen.keep_root.rglob("*.wav")) == [

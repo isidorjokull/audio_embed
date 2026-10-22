@@ -171,6 +171,7 @@
   .votes svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   .votes button[aria-pressed="true"] svg { fill: currentColor; fill-opacity: .9; }
   .votes .hide[aria-pressed="true"] svg { fill: none; }
+  .votes .keep.elsewhere svg { fill: currentColor; fill-opacity: .45; }
   .gone { display: flex; gap: 14px; align-items: baseline; padding: 7px 12px; margin: 0 -12px; color: var(--dim); font-size: 13px; }
   .gone span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .gone .plain { flex: none; font-size: 13px; }
@@ -313,7 +314,7 @@ let stale = false;      // votes have changed since the results were ranked
 let moods = [];         // [{name, description}]
 let collections = [];   // [{name, count}]
 let keepIn = 'Picks';   // the collection the keep button adds to
-let kept = new Set();   // ids of the files in that collection
+let memberOf = new Map();  // file id -> the names of the collections it is in
 let naming = null;      // 'mood' or 'collection' while a name is being typed
 let typed = '';         // that name so far, kept so a redraw of the rows does not lose it
 let ticket = 0;         // ignores answers to searches that have been replaced
@@ -653,41 +654,57 @@ function loadCollections() {
   return fetch('/api/collections').then((r) => r.json()).then((list) => { collections = list; drawFilters(); }).catch(() => {});
 }
 
+function loadMembers() {
+  return fetch('/api/memberships').then((r) => (r.ok ? r.json() : {}))
+    .then((found) => { memberOf = new Map(Object.entries(found).map(([id, names]) => [Number(id), names])); showKept(); }).catch(() => {});
+}
+
 function chooseCollection(name) {
   keepIn = name;
   remember('keepIn', name);
   drawFilters();
-  fetch(`/api/collections/${encodeURIComponent(name)}`).then((r) => (r.ok ? r.json() : { hits: [] }))
-    .then((body) => { kept = new Set(body.hits.map((hit) => hit.id)); showKept(); }).catch(() => {});
+  showKept();
 }
+
+// The library file a row stands for: a clip has one only once it has been kept and indexed.
+const fileOf = (hit) => (hit.clip ? hit.file ?? null : hit.id);
+const inKeep = (hit) => !!memberOf.get(fileOf(hit))?.includes(keepIn);
 
 const BOOKMARK = '<svg viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>';
 
 function keepButton(hit) {
-  const button = el('button', { className: 'keep', type: 'button', innerHTML: BOOKMARK, ariaPressed: String(kept.has(hit.id)) });
-  button.title = button.ariaLabel = `Keep in ${keepIn}`;
+  const button = el('button', { className: 'keep', type: 'button', innerHTML: BOOKMARK });
   button.onclick = () => keep(hit);
+  showKeep(button, hit);
   return button;
 }
 
+// Filled in the accent colour when the file is in the collection that keeping adds to, and filled plain when it is
+// only in others, which the title names.
+function showKeep(button, hit) {
+  const others = (memberOf.get(fileOf(hit)) || []).filter((name) => name !== keepIn);
+  button.ariaPressed = String(inKeep(hit));
+  button.classList.toggle('elsewhere', !inKeep(hit) && others.length > 0);
+  button.title = button.ariaLabel = `Keep in ${keepIn}${others.length ? ` (also in ${others.join(', ')})` : ''}`;
+}
+
 function keep(hit) {
-  if (hit.clip) { document.querySelector(`.hit[data-id="${hit.id}"] .keep-clip`)?.click(); return; }
-  const on = !kept.has(hit.id);
+  // A clip is kept into the library first; once it is a library file, it is kept in a collection like any other.
+  if (fileOf(hit) == null) { document.querySelector(`.hit[data-id="${hit.id}"] .keep-clip`)?.click(); return; }
+  const id = fileOf(hit), on = !inKeep(hit);
   fetch(`/api/collections/${encodeURIComponent(keepIn)}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: hit.id, keep: on }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, keep: on }),
   }).then((r) => {
     if (!r.ok) return;
-    on ? kept.add(hit.id) : kept.delete(hit.id);
+    const names = (memberOf.get(id) || []).filter((name) => name !== keepIn);
+    memberOf.set(id, on ? [...names, keepIn] : names);
     showKept();
     loadCollections();
   }).catch(() => {});
 }
 
 function showKept() {
-  document.querySelectorAll('.hit .keep').forEach((button) => {
-    button.ariaPressed = String(kept.has(button.closest('.hit')._hit.id));
-    button.title = button.ariaLabel = `Keep in ${keepIn}`;
-  });
+  document.querySelectorAll('.hit .keep').forEach((button) => showKeep(button, button.closest('.hit')._hit));
 }
 
 // ---------- views that are not a search: one collection, and identical files
@@ -922,7 +939,7 @@ function genText(key, label, placeholder) {
 // A clip that has not been kept is a row like any other, played from the clip cache.
 // `number` counts every clip in the view, across runs. A clip made from text is not a variation of anything.
 const clipHit = (clip, number) => ({
-  id: `clip-${clip.id}`, clip: clip.id, kept: clip.kept, folder: '',
+  id: `clip-${clip.id}`, clip: clip.id, kept: clip.kept, file: clip.file, seed: clip.seed, folder: '',
   name: `${MADE[clip.make] || (clip.distance ? 'Variation' : 'Clip')} ${number}`,
   near: [MADE[clip.make]?.toLowerCase() || DISTANCES.find(([value]) => value === clip.distance)?.[1].toLowerCase(), clip.prompt].filter(Boolean).join(' · '),
   duration: clip.seconds, window: clip.seconds, start: 0, figure: '', audio: 'original', loops: clip.make === 'loop',
@@ -939,8 +956,11 @@ function keepClipButton(hit) {
     fetch(`/api/generated/${hit.clip}/keep`, { method: 'POST' }).then(async (r) => ({ ok: r.ok, body: await r.json() })).then(({ ok, body }) => {
       if (!ok) { button.disabled = false; button.textContent = 'Keep'; button.title = body.error; document.querySelector('.gen-says')?.replaceChildren(body.error); return; }
       hit.kept = body.kept;
+      hit.file = body.hit?.id ?? null;
       button.textContent = 'Kept';
       button.title = `Kept as ${body.kept}`;
+      // Now a library file: it can go in a collection, be found similar to, and be shown in Finder.
+      if (hit.file != null) button.after(keepButton(hit));
       document.querySelector('.gen-says')?.replaceChildren(body.not_indexed
         ? `Kept as ${body.kept} in ${body.folder}, but it could not be indexed yet (${body.not_indexed}).`
         : `Kept as ${body.kept} in ${body.folder}. It is now in the index.`);
@@ -1351,7 +1371,7 @@ function row(hit, rank, model) {
       el('span', { className: 'at', title: long && !hit.at ? 'Where the passage that matched starts' : '' }, long ? `${hit.at || 'at'} ${clock(hit.start)}` : ''),
       el('span', { className: 'len' }, length(hit.duration)),
       el('span', { className: 'score', title: hit.figure == null ? 'How close the match is. Only comparable within one model.' : '' }, hit.figure ?? hit.score.toFixed(3)),
-      hit.clip ? el('span', { className: 'votes' }, keepClipButton(hit)) : voteButtons(hit)),
+      hit.clip ? el('span', { className: 'votes' }, keepClipButton(hit), ...(hit.file != null ? [keepButton(hit)] : [])) : voteButtons(hit)),
     wave);
   item._hit = hit;
   item.dataset.id = hit.id;
@@ -1563,11 +1583,13 @@ player.addEventListener('error', () => {
 const toggle = () => { if (current) turn(!playing()); };
 $('toggle').innerHTML = ICON.play;
 $('toggle').onclick = toggle;
-$('deck-like').onclick = () => current && !current.clip && ask({ kind: 'like', id: current.id, name: current.name });
-$('deck-reveal').onclick = () => current && !current.clip && fetch(`/api/reveal/${current.id}`, { method: 'POST' });
+// A kept clip is the library file it was kept as. One that has not been kept is not in the library yet.
+const fileName = (hit) => (hit.clip ? (hit.kept || '').replace(/\.[^.]+$/, '') : hit.name);
+$('deck-like').onclick = () => current && fileOf(current) != null && ask({ kind: 'like', id: fileOf(current), name: fileName(current) });
+$('deck-reveal').onclick = () => current && fileOf(current) != null && fetch(`/api/reveal/${fileOf(current)}`, { method: 'POST' });
 // From a long file, the clips are made from the passage that matched the search.
-$('deck-generate').onclick = () => current && !current.clip && ask({
-  kind: 'generate', id: current.id, name: current.name, start: current.duration > current.window * 1.05 ? Math.round(current.start * 10) / 10 : 0,
+$('deck-generate').onclick = () => current && fileOf(current) != null && ask({
+  kind: 'generate', id: fileOf(current), name: fileName(current), start: !current.clip && current.duration > current.window * 1.05 ? Math.round(current.start * 10) / 10 : 0,
   back: searching() ? query : query?.back,
 });
 $('seek').onclick = (e) => {
@@ -1663,6 +1685,7 @@ fetch('/api/library').then((r) => r.json()).then((info) => {
   loadFilters(info);
   fetch('/api/moods').then((r) => r.json()).then((list) => { moods = list; drawFilters(); }).catch(() => {});
   loadCollections().then(() => chooseCollection(recall('keepIn') || collections[0]?.name || keepIn));
+  loadMembers();
 }).catch(() => {
   $('main').replaceChildren(el('p', { className: 'note' }, 'The search server is not responding. Start it again with "uv run audio-embed serve".'));
 });
