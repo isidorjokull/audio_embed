@@ -23,20 +23,23 @@ audition by hand.
   you liked and away from what you rejected. Votes on similarly worded searches count too, so a
   new wording starts from what you already taught it.
 - **Collections.** Keep files in named collections. Each one is a plain folder of shortcuts you
-  can open in Finder or add to your DAW's browser.
+  can open in Finder or add to your DAW's browser. A collection can itself be searched from:
+  find files typical of it, like any one of its files, or like all of them.
 - **Mood presets.** Save a description under a short name and run it with one click.
 - **Hiding.** The crossed-out eye on a result (or H) leaves that file, or its whole folder, out of
   every search from then on. Files whose names say they are finished songs ("Artist - Title.mp3")
   are listed for you to hide in one go. Hiding only stops a file being shown, and can be undone.
-- **Duplicate finder.** Byte-for-byte identical files, with the space they waste.
+- **Duplicate finder.** Byte-for-byte identical files, with the space they waste. Tick the
+  extra copies and move them to the Trash; one copy of every set always stays.
 - **Renders.** A small listening copy of every file on an external drive, so you can still
   audition files whose originals are online-only in a cloud-synced folder.
 - **Variations and new sounds.** Optional: with [Stable Audio 3](https://github.com/Stability-AI/stable-audio-3)
   on the same Mac, make new versions of any file from the file and a prompt, or new clips from a
   description alone, and keep the good ones.
 
-The audio library itself is only ever read. Nothing is moved, renamed, changed or deleted. The one
-exception is opt-in: variations you choose to keep are added to a folder you name for them.
+The audio library itself is only read, with two exceptions, both your own doing: variations you
+choose to keep are added to a folder you name for them, and copies of identical files you pick in
+the duplicate finder are moved to the Trash. Nothing is ever renamed, changed or deleted outright.
 
 ## Requirements
 
@@ -99,6 +102,11 @@ Your browser opens at `http://127.0.0.1:8765`. Describe a sound and press Return
 | `R` | Rank again using your votes |
 | `N` | Generate variations of the current file (once [set up](#generating-variations)) |
 | `shift` `enter` | In the search box: generate from that text instead of searching |
+| `↑` `↓` | In a prompt: go back through the prompts you used before |
+| `X` | Among identical files: tick the current copy |
+| `?` | List every shortcut (also **Shortcuts** at the top right) |
+
+**Home**, at the top left, starts over: no search, no filters.
 
 You can keep indexing more folders while the page is open; new files appear within seconds.
 
@@ -159,6 +167,42 @@ To change the automatic sound categories, put your own list in `data/categories.
 [{ "name": "Drone", "description": "a sustained low drone" }]
 ```
 
+## Collections
+
+The bookmark on a result (or `K`) keeps the file in the collection chosen under **Keep in**. It is
+filled in that collection's colour when the file is in it, and filled plain when the file is only
+in other collections; its tooltip names them.
+
+**View this collection** lists it, and **Similar** there searches from all of its files at once:
+
+- **Typical of it**: files like the collection as a whole (the average of its files).
+- **Like any of its files**: files close to one or another of them.
+- **Like all of its files**: files close to every one of them at once, which narrows fast.
+
+The collection's own files are left out of these results.
+
+## Finding duplicates
+
+**Find duplicates**, next to the file count, lists every set of identical files, the sets that
+waste the most space first.
+
+- Identical means byte for byte: files are grouped by size, and only files that share a size
+  are read and hashed. Sounding alike is deliberately not enough: the model heard adjacent notes
+  of one bass patch as the same sound. A copy converted to another format, or with other
+  embedded tags, is a different file here.
+- Each row shows its full folder, since telling the copies apart is the point. Play any of
+  them, or use Show in Finder.
+- Tick the copies to remove (shift-click ticks a run of them, `X` the current one) and press
+  **Move to the Trash**; it asks once more before anything moves. The last unticked copy of a
+  set cannot be ticked: one copy of every set always stays.
+- Before moving anything, every picked copy and a copy that stays are read again, and only
+  copies still identical are moved. An online-only copy is never moved (its contents cannot be
+  compared). Files go to the Trash, so Finder can put them back.
+- Shortcuts to a moved copy in your collections are pointed at the copy that stayed, and the
+  moved copies leave the index.
+
+`uv run audio-embed duplicates` writes every set to `data/duplicates.csv` instead.
+
 ## Renders
 
 If your library lives in a cloud-synced folder and your disk is full, files end up
@@ -201,15 +245,28 @@ uv run audio-embed generator                                                    
   sounds (drones, ambiences, textures); after sparse events it has little to follow on from.
 - Every clip row has **Work from this**, which makes that clip the sample: loop a variation or
   make a clip from text longer before keeping anything.
-- Clips appear under the panel as they are made, a few seconds each. From a long file they are
-  made from one passage, highlighted on the sample's waveform: a minute from where your search
-  matched unless you pick another length. Drag it to choose another passage. For Longer the
-  highlighted stretch is what the new sound follows on from (the minute before the marker, less
-  when more is added: a clip is at most two minutes), and for a part it is the minute around it.
+- Clips appear under the panel as they are made, a few seconds each. **Stop** abandons the clip
+  being made and makes no more; clips already made stay. From a long file they are made from one
+  passage, highlighted on the sample's waveform: a minute from where your search matched unless
+  you pick another length. Drag it to choose another passage, or drag either edge of it to make
+  it shorter or longer (on a short sample, drag either end of the waveform to use only part of
+  it). For Longer the highlighted stretch is what the new sound follows on from (the minute
+  before the marker, less when more is added: a clip is at most two minutes), and for a part it
+  is the minute around it. A part to redo can be changed at either edge too.
+- **Same seed** on a clip makes the next clips start from the noise that clip started from. With
+  another prompt, strength, distance or model they stay close relatives of it; another length
+  starts from other noise. The first clip of the run gets the seed and the next ones the numbers
+  after it, so a run is repeatable. Every kept file's comment tag says its seed.
+- In the prompt and "avoid" fields, `↑` and `↓` go back through what you typed before, for every
+  file, as in a terminal.
 - **Generate from text**, next to the file count, makes clips from a description alone: whatever
   is in the search box becomes the prompt, and you pick a length and a model.
 - A new clip is temporary. **Keep** saves it as a WAV in the folder you named, with a comment
-  tag saying what it was made from, and adds it to the index. It goes into a folder there named
+  tag saying what it was made from, and adds it to the index. To keep only part of a clip, drag
+  on its waveform first: only the marked stretch plays, **Keep part** keeps just that (with a
+  5 ms fade where it was cut), and **Keep whole** forgets the mark. A loop is always kept whole.
+  Once kept, a clip is a library file like any other: the bookmark keeps it in a collection, and
+  Find similar and Show in Finder work on it. It goes into a folder there named
   after the kind of sound its sample is (`Generated/Drone/`, `Generated/Ambience/`, ...; a clip
   made from text alone goes by what it sounds like itself). The whole folder is labelled
   `source: generated`, so you can filter generated files in or out.
@@ -218,7 +275,11 @@ uv run audio-embed generator                                                    
   in Finder; the next `index` of the folder drops it from the index.
 
 Stable Audio 3 runs from your own checkout, as a separate program, on your machine. Its
-weights have their own licence, which you accept when you download them.
+weights have their own licence, which you accept when you download them. Its script writes
+16-bit WAV after cutting off anything past full scale, which made loud clips clip; this tool
+runs the script through a small wrapper (`sa3_float.py`) that has it write 32-bit float
+instead, and turns a clip that goes past full scale down as a whole, to 0.3 dB below it. Your
+checkout is not changed.
 
 ## Where things are kept
 
@@ -236,6 +297,8 @@ render folder if you set one up and the folder for kept variations if you name o
 | `hidden.json` | The files and folders you have hidden from searches | Gone: everything shows again |
 | `moods.json`, `locations.json`, `categories.json` | Your presets and labelling | Gone |
 | `settings.json`, `renders.db` | Where renders, Stable Audio 3 and kept variations live, and which render belongs to which file | A copy of `renders.db` is kept in the render folder |
+
+The prompts you have typed for generating are remembered by your browser, not in `data/`.
 
 ## Privacy
 
