@@ -80,6 +80,18 @@
   .ask form button:hover { background: var(--accent-lit); }
   .ask form button:active { box-shadow: inset 0 1px 2px rgba(0, 0, 0, .3); }
   .ask-row { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between; margin-top: 14px; }
+  .ask-start { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .home { display: inline-flex; align-items: center; gap: 7px; padding: 4px 12px 4px 10px; background: none; border: 1px solid var(--rule); border-radius: 8px; color: var(--dim); font-size: 14px; }
+  .home:hover { color: var(--tape); border-color: var(--edge); background: var(--tint); }
+  .home svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  #keys { max-width: min(560px, calc(100vw - 32px)); padding: 22px 26px 18px; background: var(--panel); color: var(--tape); border: 1px solid var(--edge); border-radius: 10px; box-shadow: var(--lit), var(--cast); }
+  #keys::backdrop { background: rgba(10, 12, 15, .6); }
+  #keys h2 { margin: 0 0 14px; font-size: 17px; font-weight: 600; }
+  #keys table { border-collapse: collapse; font-size: 14px; }
+  #keys td { padding: 5px 0; vertical-align: baseline; }
+  #keys td:first-child { padding-right: 18px; white-space: nowrap; }
+  #keys tr.apart td { padding-top: 14px; }
+  #keys form { margin-top: 14px; text-align: right; }
   .views { display: inline-flex; gap: 2px; padding: 3px; background: var(--well); border: 1px solid var(--rule); border-radius: 8px; box-shadow: var(--sunk); }
   .views button {
     display: inline-flex; align-items: center; gap: 8px;
@@ -234,6 +246,7 @@
   .start ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
   .start .plain { font-size: 18px; color: var(--tape); text-decoration-color: var(--rule); }
   .start .keys { margin: 44px 0 0; font-size: 13px; line-height: 2.2; }
+  .start .keys .plain { font-size: 13px; color: var(--dim); text-decoration-color: currentColor; }
   kbd { font: 12px var(--figures); padding: 1px 6px; background: var(--panel); border: 1px solid var(--edge); border-bottom-width: 2px; border-radius: 4px; color: var(--tape); }
 
   /* Transport */
@@ -285,8 +298,12 @@
     <button type="submit">Search</button>
   </form>
   <div class="ask-row">
-    <div class="views" id="views" role="radiogroup" aria-label="Search with"></div>
-    <p class="library"><span id="library"></span><button class="plain" id="generate-text" type="button" hidden title="Make new audio from the text in the search box, with Stable Audio 3 (Shift+Enter in the search box)">Generate from text</button><button class="plain" id="find-duplicates" type="button">Find duplicates</button><button class="plain" id="show-songs" type="button" hidden title="Files whose names say they are songs, to hide from searches"></button><button class="plain" id="show-hidden" type="button" hidden title="The files and folders you have hidden from searches"></button></p>
+    <div class="ask-start">
+      <button class="home" id="home" type="button" title="Start over: clear the search and every filter" aria-label="Start over">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5M5.5 8.5V21h13V8.5M10 21v-6h4v6"/></svg>Home</button>
+      <div class="views" id="views" role="radiogroup" aria-label="Search with"></div>
+    </div>
+    <p class="library"><span id="library"></span><button class="plain" id="generate-text" type="button" hidden title="Make new audio from the text in the search box, with Stable Audio 3 (Shift+Enter in the search box)">Generate from text</button><button class="plain" id="find-duplicates" type="button">Find duplicates</button><button class="plain" id="show-songs" type="button" hidden title="Files whose names say they are songs, to hide from searches"></button><button class="plain" id="show-hidden" type="button" hidden title="The files and folders you have hidden from searches"></button><button class="plain" id="show-keys" type="button" title="Keyboard shortcuts (?)">Shortcuts</button></p>
   </div>
   <div class="filters" id="filters"></div>
 </header>
@@ -304,6 +321,12 @@
     <button class="action" id="deck-reveal">Show in Finder</button>
   </div>
 </footer>
+
+<dialog id="keys" aria-labelledby="keys-title">
+  <h2 id="keys-title">Keyboard shortcuts</h2>
+  <table id="keys-list"></table>
+  <form method="dialog"><button class="plain">Close</button></form>
+</dialog>
 
 <audio id="player" preload="auto"></audio>
 
@@ -1404,13 +1427,57 @@ function run() {
   }
 }
 
+// Every key the page answers to: [keys, what it does, the short form on the start page or null, whether it is offered now].
+// The start page and the list behind "Shortcuts" (and ?) are both made from it.
+const KEYS = () => [
+  [['/'], 'Jump to the search box', 'search', true],
+  [['↑', '↓'], 'Audition the previous or next result', 'audition the next result', true],
+  [['space'], 'Play or pause', 'play or pause', true],
+  [['S'], 'Find files similar to the current one', 'find similar', true],
+  [['G'], 'Mark the current result a good match for the search', 'good match', true],
+  [['B'], 'Mark it a bad match', 'bad match', true],
+  [['K'], 'Keep the current file in the chosen collection. A generated clip is kept in the library first.', 'keep in the collection', true],
+  [['R'], 'Rank the results again with your votes', 'rank again by votes', true],
+  [['H'], 'Hide the current file from every search', 'hide from every search', hideable],
+  [['N'], 'Generate from the current file', 'generate from this', canGenerate],
+  [['shift', 'enter'], 'In the search box: generate from that text', null, canGenerate],
+  [['↑', '↓'], 'In a prompt: go back through the prompts you used before', null, canGenerate],
+  [['X'], 'Among identical files: tick the current copy', null, true],
+  [['?'], 'Show this list', null, true],
+  [['esc'], 'Leave the search box, or close this list', null, true],
+].filter((key) => key[3]);
+const keyCaps = (keys) => keys.flatMap((key, i) => [...(i ? [' '] : []), el('kbd', {}, key)]);
+
 function start() {
   const keys = el('p', { className: 'keys' });
-  keys.innerHTML = '<kbd>/</kbd> search &nbsp; <kbd>↑</kbd> <kbd>↓</kbd> audition the next result &nbsp; <kbd>space</kbd> play or pause &nbsp; <kbd>S</kbd> find similar<br>'
-    + '<kbd>G</kbd> good match &nbsp; <kbd>B</kbd> bad match &nbsp; <kbd>K</kbd> keep in the collection &nbsp; <kbd>R</kbd> rank again by votes'
-    + (hideable ? ' &nbsp; <kbd>H</kbd> hide from every search' : '')
-    + (canGenerate ? ' &nbsp; <kbd>N</kbd> generate from this<br><kbd>shift</kbd> <kbd>enter</kbd> in the search box: generate from that text' : '');
+  for (const [caps, , short] of KEYS().filter((key) => key[2])) keys.append(...keyCaps(caps), ` ${short}`, el('span', { innerHTML: ' &nbsp; ' }));
+  keys.append(plain('All shortcuts', showKeys));
   $('main').replaceChildren(el('div', { className: 'start' }, el('p', {}, 'Describe a sound above, or pick one of your moods.'), keys));
+}
+
+function showKeys() {
+  const rows = KEYS().map(([caps, does, short]) => {
+    const line = el('tr', {}, el('td', {}, ...keyCaps(caps)), el('td', {}, does));
+    return line;
+  });
+  rows[KEYS().findIndex((key) => !key[2])]?.classList.add('apart');   // the ones that only work in one place come last
+  $('keys-list').replaceChildren(...rows);
+  if (!$('keys').open) $('keys').showModal();
+}
+
+// Back to where the page starts: no search, no filters, the list of moods and keys.
+function home() {
+  query = null;
+  lengthMin = lengthMax = null;
+  picks = {};
+  openKind = null;
+  naming = null;
+  $('q').value = '';
+  keepAddress();
+  drawFilters();
+  start();
+  window.scrollTo({ top: 0 });
+  $('q').focus();
 }
 
 // ---------- one result
@@ -1765,6 +1832,9 @@ $('seek').onclick = (e) => {
 };
 
 $('find-duplicates').onclick = () => ask({ kind: 'duplicates' });
+$('home').onclick = home;
+$('show-keys').onclick = showKeys;
+$('keys').onclick = (e) => { if (e.target === $('keys')) $('keys').close(); };   // a click outside the list closes it
 $('show-hidden').onclick = () => ask({ kind: 'hidden', back: searching() ? query : query?.back });
 $('show-songs').onclick = () => ask({ kind: 'songs', back: searching() ? query : query?.back });
 $('generate-text').onclick = () => ask({ kind: 'generate', text: $('q').value.trim(), back: searching() ? query : null });
@@ -1797,7 +1867,9 @@ document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') $('q').blur();
     if (e.key !== 'ArrowDown') return;
   }
+  if ($('keys').open) return;   // the list of keys is open: Escape closes it, and nothing else is meant for the page
   if (e.key === '/') { e.preventDefault(); $('q').focus(); $('q').select(); }
+  else if (e.key === '?') { e.preventDefault(); showKeys(); }
   // Space always plays or pauses, even with a result focused (Enter is what activates a button).
   else if (e.key === ' ') { e.preventDefault(); toggle(); }
   else if (e.key === 's' || e.key === 'S') { $('deck-like').click(); }
