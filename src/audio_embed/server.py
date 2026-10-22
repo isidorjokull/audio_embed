@@ -477,6 +477,8 @@ def create_app(db_path: Path) -> Starlette:
         matrix = matrix_for(request)
         if matrix is None:
             return error("Unknown model.", 400)
+        if "collection" in request.query_params:
+            return like_collection(request, matrix)
         path = library.path_of(int(request.query_params.get("id", -1)))
         vector = search.file_vector(matrix, str(path)) if path else None
         if vector is None:
@@ -489,6 +491,23 @@ def create_app(db_path: Path) -> Starlette:
         return JSONResponse(
             hits_json(matrix, model, hits, lambda p: feedback.verdict(asked, p), sounds, library.root(matrix), heard)
         )
+
+    def like_collection(request, matrix):
+        """Files that sound like a collection: typical of it, like any one of its files, or like all of them (`how`).
+
+        The collection's own files are left out. Not steered by votes: votes are cast on a text or a file.
+        """
+        name, how = clean_name(request.query_params["collection"]), request.query_params.get("how", "typical")
+        if name is None or how not in ("typical", "any", "all"):
+            return error("Name a collection, and how to blend it: typical, any or all.", 400)
+        means, where = library.vectors(matrix)
+        paths = [path for path in collections.paths(name) if path in where]
+        if not paths:
+            return JSONResponse([])
+        query, every = search.blend(means[[where[path] for path in paths]], how)
+        sounds, keep = narrowed(request, matrix)
+        hits = search.rank(matrix, query, limit(request), exclude=set(paths), keep=keep, every=every)
+        return JSONResponse(hits_json(matrix, request.query_params["model"], hits, sounds=sounds, root=library.root(matrix), heard=heard))
 
     async def vote(request):
         """Save a thumbs up (1), thumbs down (-1) or cleared vote (0) on one result of one search."""

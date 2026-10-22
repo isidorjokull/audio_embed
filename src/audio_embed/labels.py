@@ -95,6 +95,7 @@ ONE_SHOT = re.compile(r"one[\s_-]?shots?", re.I)
 # A key needs an accidental or a mode to count ("C#", "Em", "Bbmin"): a bare
 # letter is too often a take name. A bare letter in square brackets does count.
 KEY = re.compile(r"([A-G])([#b]?)(m|min|minor|maj|major)?")
+MODE_WORDS = {"min", "minor", "maj", "major"}
 BOILERPLATE = re.compile(
     r"www\.|https?:|@|\(c\)|©|copyright|distributed|all rights|(designed|modified|recorded|made) (by|on|with)", re.I
 )
@@ -134,11 +135,14 @@ def _tempo(parts: list[str], is_loop: bool) -> str | None:
 
 def _keys(stem: str) -> set[str]:
     found = set()
-    for token in re.split(r"[\s_\-().,]+", stem):
+    tokens = re.split(r"[\s_\-().,]+", stem)
+    for token, after in zip(tokens, [*tokens[1:], ""]):
         bracketed = token.startswith("[") and token.endswith("]")
         match = KEY.fullmatch(token.strip("[]"))
-        if match and (bracketed or match[2] or match[3]):
-            minor = match[3] in ("m", "min", "minor")
+        # The mode is often a word of its own: "F# Minor", "C Major".
+        mode = match and (match[3] or (after.lower() if after.lower() in MODE_WORDS else None))
+        if match and (bracketed or match[2] or mode):
+            minor = mode in ("m", "min", "minor")
             found.add(match[1] + match[2] + ("m" if minor else ""))
     return found
 

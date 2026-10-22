@@ -343,7 +343,7 @@ const player = $('player');
 
 let models = [];        // [{name, label, files}]
 let view = 'both';      // a model name, or 'both'
-let query = null;       // {kind: 'text', text}, {kind: 'like', id, name}, {kind: 'collection', name}, {kind: 'duplicates'}, {kind: 'hidden'}, {kind: 'songs'}, {kind: 'generate', id, name, start} or {kind: 'generate', text}
+let query = null;       // {kind: 'text', text}, {kind: 'like', id, name}, {kind: 'collection', name}, {kind: 'blend', name, how}, {kind: 'duplicates'}, {kind: 'hidden'}, {kind: 'songs'}, {kind: 'generate', id, name, start} or {kind: 'generate', text}
 let offered = [];       // filter groups from the server: [{kind, values: [{value, count}]}]
 let lengthMin = null;   // the shortest length shown, in seconds; null is no limit
 let lengthMax = null;   // the longest, likewise
@@ -429,6 +429,7 @@ function keepAddress() {
   if (query && query.kind === 'text') params.set('q', query.text);
   if (query && query.kind === 'like') { params.set('like', query.id); params.set('name', query.name); }
   if (query && query.kind === 'collection') params.set('collection', query.name);
+  if (query && query.kind === 'blend') { params.set('blend', query.name); params.set('how', query.how); }
   if (query && query.kind === 'duplicates') params.set('duplicates', '1');
   if (query && (query.kind === 'hidden' || query.kind === 'songs')) params.set(query.kind, '1');
   if (query && query.kind === 'generate' && query.id == null) { params.set('generate', 'text'); if (query.text) params.set('prompt', query.text); }
@@ -473,7 +474,7 @@ function filterParams() {
 function changed() {
   drawFilters();
   keepAddress();
-  if (searching()) run();
+  if (searching() || query?.kind === 'blend') run();
 }
 
 function plain(label, onclick) {
@@ -766,6 +767,13 @@ function listView(title, strong, back) {
   return { note, column };
 }
 
+// Ways to find files that sound like a whole collection.
+const BLENDS = {
+  typical: ['Typical of it', 'Files that sound like the collection as a whole: like the average of its files'],
+  any: ['Like any of its files', 'Files that sound like one or another of its files'],
+  all: ['Like all of its files', 'Files that sound like every one of its files at once'],
+};
+
 function showCollection() {
   const mine = ++ticket;
   const { note, column } = listView('Collection ', query.name);
@@ -775,6 +783,9 @@ function showCollection() {
     if (!hits.length) { note.textContent = 'Nothing kept here yet. Use the bookmark on any result, or press K.'; return; }
     note.textContent = `${hits.length} files. Its folder of shortcuts is ${body.folder}`
       + (body.missing ? ` (${body.missing} more shortcuts point at files that are not in the index).` : '');
+    const name = query.name;
+    column.append(filterRow('Similar', ...Object.entries(BLENDS).map(([how, [label, title]]) =>
+      Object.assign(chip(label, false, null, () => ask({ kind: 'blend', name, how })), { title }))));
     const list = el('ol', { className: 'hits' });
     const items = hits.map((hit, i) => row(listed(hit), i + 1, null));
     list.append(...items);
@@ -1473,6 +1484,7 @@ function restore() {
   if (params.get('q')) ask({ kind: 'text', text: params.get('q') });
   else if (params.get('like')) ask({ kind: 'like', id: Number(params.get('like')), name: params.get('name') || 'this file' });
   else if (params.get('collection')) ask({ kind: 'collection', name: params.get('collection') });
+  else if (params.get('blend') && BLENDS[params.get('how')]) ask({ kind: 'blend', name: params.get('blend'), how: params.get('how') });
   else if (params.get('duplicates')) ask({ kind: 'duplicates' });
   else if (params.get('hidden')) ask({ kind: 'hidden' });
   else if (params.get('songs')) ask({ kind: 'songs' });
@@ -1504,6 +1516,11 @@ function run() {
     clear.onclick = () => { query = null; keepAddress(); drawFilters(); start(); $('q').focus(); };
     main.append(el('p', { className: 'seed' }, el('span', {}, 'Files that sound like ', el('strong', {}, query.name)), clear));
   }
+  if (query.kind === 'blend') {
+    const name = query.name;
+    main.append(el('p', { className: 'seed' }, el('span', {}, 'Files not in ', el('strong', {}, name), `, ${BLENDS[query.how][0].toLowerCase()}`),
+      plain('Back to the collection', () => ask({ kind: 'collection', name }))));
+  }
   main.append(columns);
 
   for (const model of activeModels()) {
@@ -1513,16 +1530,17 @@ function run() {
       el('h2', {}, el('i', { className: 'dot' }), model.label), note, list);
     columns.append(column);
     const slow = setTimeout(() => { note.textContent = 'Loading the model. The first search after starting takes a few seconds longer.'; }, 1500);
-    const url = query.kind === 'text'
-      ? `/api/search?model=${model.name}&k=20&q=${encodeURIComponent(query.text)}`
+    const url = query.kind === 'text' ? `/api/search?model=${model.name}&k=20&q=${encodeURIComponent(query.text)}`
+      : query.kind === 'blend' ? `/api/similar?model=${model.name}&k=20&collection=${encodeURIComponent(query.name)}&how=${query.how}`
       : `/api/similar?model=${model.name}&k=20&id=${query.id}`;
-    fetch(url + filterParams() + (steer ? '&steer=1' : ''))
+    fetch(url + filterParams() + (steer && searching() ? '&steer=1' : ''))
       .then(async (r) => ({ ok: r.ok, body: await r.json() }))
       .then(({ ok, body }) => {
         if (mine !== ticket) return;
         if (!ok) { note.textContent = body.error; return; }
         if (!body.length) {
-          note.textContent = filtering() ? 'No files pass these filters. Loosen or clear them.' : 'No matches. This file may not be indexed with this model.';
+          note.textContent = filtering() ? 'No files pass these filters. Loosen or clear them.'
+            : query.kind === 'blend' ? 'No matches. The collection may be empty, or its files not indexed with this model.' : 'No matches. This file may not be indexed with this model.';
           return;
         }
         note.remove();

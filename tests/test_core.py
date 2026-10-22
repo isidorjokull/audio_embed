@@ -358,6 +358,23 @@ def test_key_needs_an_accidental_a_mode_or_brackets():
     assert keys("violin_D#3_forte.wav") == set()  # a note of a sampled instrument
 
 
+def test_a_mode_written_as_a_word_of_its_own_counts():
+    from pathlib import Path
+
+    from audio_embed.labels import from_path
+
+    def keys(name):
+        return kinds(from_path(Path("/lib") / name)).get("key", set())
+
+    assert keys("Anarchy Reese F# Minor 140 bpm.wav") == {"F#m"}
+    assert keys("Phrase Sympathetic Eb Minor 60 bpm.wav") == {"Ebm"}
+    assert keys("Progression Stately Eb Major 95 bpm.wav") == {"Eb"}
+    assert keys("Ostinato C Major 110 bpm.wav") == {"C"}  # a bare letter counts with a mode after it
+    assert keys("Pad_A_min_warm.wav") == {"Am"}
+    assert keys("Take A Minor Fix.wav") == {"Am"}
+    assert keys("Ambiance New A.wav") == set()
+
+
 def test_category_words_survive_decomposed_accents():
     import unicodedata
     from pathlib import Path
@@ -1123,3 +1140,18 @@ def test_a_generated_clip_is_filed_under_its_sample_s_sound_or_its_own(tmp_path)
     with wave.open(str(silent), "wb") as f:
         f.setnchannels(1), f.setsampwidth(2), f.setframerate(8000), f.writeframes(bytes(16000))
     assert served.sound_for(None, silent) is None
+
+
+def test_files_can_be_ranked_against_several_vectors_at_once():
+    from audio_embed.store import Matrix
+
+    # Three files of one window each, and two query vectors along the first two axes.
+    vecs = np.array([unit(1, 0, 0), unit(0, 1, 0), unit(1, 1, 0)], dtype=np.float32)
+    matrix = Matrix(vecs, np.arange(3), np.zeros(3), ["/a", "/b", "/ab"], [1, 2, 3], [1.0] * 3, [[]] * 3, [{}] * 3)
+    two = np.stack([unit(1, 0, 0), unit(0, 1, 0)], axis=1)
+    like_any = [h.path for h in search.rank(matrix, two, k=3)]
+    assert set(like_any[:2]) == {"/a", "/b"}          # each is exactly like one of them
+    assert [h.path for h in search.rank(matrix, two, k=3, every=True)][0] == "/ab"   # only it is like both
+    assert [h.path for h in search.rank(matrix, two, k=3, exclude={"/a", "/b"})] == ["/ab"]
+    query, every = search.blend(np.stack([unit(1, 0, 0), unit(0, 1, 0)]), "typical")
+    assert not every and [h.path for h in search.rank(matrix, query, k=1)] == ["/ab"]

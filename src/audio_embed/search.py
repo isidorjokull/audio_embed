@@ -20,18 +20,33 @@ def rank(
     matrix: Matrix,
     query: np.ndarray,
     k: int,
-    exclude: str | None = None,
+    exclude: str | set[str] | None = None,
     keep: np.ndarray | None = None,
+    every: bool = False,
 ) -> list[Hit]:
     """Top `k` files by their best-matching window.
 
     Scoring a file by its best window, not its average, lets a long file match
     on one relevant passage and tells us where that passage is. `keep` is an
     optional true/false array over the files: only files marked true are returned.
+
+    `query` may also be several vectors, one per column. A window then scores as
+    its closest match among them, or with `every`, as its farthest: like any of
+    them, or like all of them.
     """
     if len(matrix.paths) == 0:
         return []
-    scores = matrix.vecs @ query
+    if query.ndim == 1:
+        scores = matrix.vecs @ query
+    else:
+        # A few vectors at a time, so a large collection does not hold windows times vectors in memory at once.
+        pick = np.minimum if every else np.maximum
+        scores = None
+        for at in range(0, query.shape[1], 16):
+            part = matrix.vecs @ query[:, at:at + 16]
+            part = part.min(axis=1) if every else part.max(axis=1)
+            scores = part if scores is None else pick(scores, part)
+    exclude = {exclude} if isinstance(exclude, str) else exclude or set()
     best = np.full(len(matrix.paths), -np.inf)
     np.maximum.at(best, matrix.file_idx, scores)
     # The first row (in window order) that reaches each file's best score.
@@ -46,7 +61,7 @@ def rank(
     for f in np.argsort(-best):
         if len(hits) == k or best[f] == -np.inf:
             break
-        if matrix.paths[f] != exclude:
+        if matrix.paths[f] not in exclude:
             hits.append(
                 Hit(matrix.paths[f], float(best[f]), float(matrix.starts[best_row[f]]), int(f), matrix.tags[f])
             )
@@ -104,6 +119,16 @@ def file_means(matrix: Matrix) -> np.ndarray:
     first_rows = np.flatnonzero(np.diff(matrix.file_idx, prepend=-1))
     sums = np.add.reduceat(matrix.vecs, first_rows, axis=0)
     return sums / np.linalg.norm(sums, axis=1, keepdims=True)
+
+
+def blend(means: np.ndarray, how: str) -> tuple[np.ndarray, bool]:
+    """A query for "files that sound like these", from their vectors (one per row), for `rank`: (query, every).
+
+    "typical" is their mean, "any" scores a file by the one it is closest to, and "all" by the one it is farthest from.
+    """
+    if how == "typical":
+        return unit_mean(means), False
+    return means.T, how == "all"
 
 
 def unit_mean(vecs: np.ndarray) -> np.ndarray:

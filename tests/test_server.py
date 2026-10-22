@@ -153,3 +153,13 @@ def test_an_online_only_copy_is_never_trashed(copies):
     assert ok == {} and "online-only" in refused[str(site.lib / "b/kick.wav")]
     ok, refused = duplicates.removable(sets, {str(site.lib / "a/kick.wav")})
     assert ok == {} and "No copy that stays" in refused[str(site.lib / "a/kick.wav")]
+
+
+def test_files_like_a_collection_leave_out_its_own(site):
+    rain = site.file_id(site.files["rain"])
+    site.page.post("/api/collections/Weather", json={"id": rain, "keep": True})
+    for how in ("typical", "any", "all"):
+        hits = site.page.get(f"/api/similar?model=clap&collection=Weather&how={how}").json()
+        assert [hit["name"] for hit in hits] == ["wind"], how
+    assert site.page.get("/api/similar?model=clap&collection=Weather&how=most").status_code == 400
+    assert site.page.get("/api/similar?model=clap&collection=Empty").json() == []
