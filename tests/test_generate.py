@@ -114,7 +114,7 @@ def test_command_runs_the_checkout_with_its_own_python():
     ask = Ask(prompt="slow metallic shimmer", distance="far", model="sfx")
     command = generate.command(Path("/sa3"), ask, Path("/c/ref.wav"), 11.3, 7, Path("/c/out.wav"))
     assert command == [
-        "/sa3/.venv/bin/python", "/sa3/scripts/sa3_mlx.py",
+        "/sa3/.venv/bin/python", str(generate.FLOAT_RUNNER), "/sa3/scripts/sa3_mlx.py",
         "--prompt", "slow metallic shimmer", "--dit", "sm-sfx", "--decoder", "same-s",
         "--init-audio", "/c/ref.wav", "--init-noise-level", "0.8",
         "--seconds", "11.3", "--seed", "7", "--out", "/c/out.wav",
@@ -478,7 +478,7 @@ def finished(gen, run):
 def test_command_from_text_alone_names_no_sample():
     command = generate.command(Path("/sa3"), Ask(prompt="dark low drone", model="sfx"), None, 10.0, 7, Path("/c/out.wav"))
     assert command == [
-        "/sa3/.venv/bin/python", "/sa3/scripts/sa3_mlx.py",
+        "/sa3/.venv/bin/python", str(generate.FLOAT_RUNNER), "/sa3/scripts/sa3_mlx.py",
         "--prompt", "dark low drone", "--dit", "sm-sfx", "--decoder", "same-s",
         "--seconds", "10.0", "--seed", "7", "--out", "/c/out.wav",
     ]
@@ -895,3 +895,112 @@ def test_a_run_from_a_clip_can_use_a_later_passage_of_it(tmp_path):
     assert (story["start_s"], story["seconds"], story["whole"]) == (2.5, 1.0, False)
     past = gen.story(finished(gen, gen.start_from_clip(first["id"], Ask(count=1, seconds=1.0), start_s=99.0))[0]["id"])
     assert past["start_s"] == 3.0   # pulled back to fit, as in a file
+
+
+def test_a_seed_can_be_given_and_the_clips_after_the_first_take_the_next_ones(tmp_path):
+    calls = []
+    gen = generator(tmp_path, run=stand_in(calls))
+    source = tmp_path / "s.wav"
+    write_wav(source, seconds=2.0)
+    clips = made(gen, source, Ask(count=3, seed=generate.SEEDS - 2))
+    assert [command[command.index("--seed") + 1] for command, _ in calls] == [str(generate.SEEDS - 2), str(generate.SEEDS - 1), "0"]
+    assert [clip["seed"] for clip in clips] == [generate.SEEDS - 2, generate.SEEDS - 1, 0]
+    assert [gen.story(clip["id"])["seed"] for clip in clips] == [generate.SEEDS - 2, generate.SEEDS - 1, 0]
+
+
+@pytest.mark.parametrize("seed, says", [("x", "must be numbers"), (-1, "A seed is"), (generate.SEEDS, "A seed is")])
+def test_a_seed_from_the_page_is_checked(seed, says):
+    with pytest.raises(ValueError, match=says):
+        generate.ask_from({"seed": seed})
+    assert generate.ask_from({"seed": "12"}).seed == 12
+    assert generate.ask_from({}).seed is None
+
+
+def test_a_stopped_run_keeps_the_clip_that_was_finished_and_starts_no_more(tmp_path):
+    calls, go_on = [], threading.Event()
+    gen = generator(tmp_path, run=stand_in(calls, wait=go_on))
+    source = tmp_path / "s.wav"
+    write_wav(source, seconds=2.0)
+    run = gen.start(source, key=str(source), name="s", duration=2.0, start_s=0.0, ask=Ask(count=3))
+    for _ in range(500):
+        if gen.progress(run)["clips"][0]["state"] == "making":
+            break
+        time.sleep(0.01)
+    assert gen.stop(run) and not gen.stop("no such run")
+    go_on.set()
+    clips = finished(gen, run)
+    assert [clip["state"] for clip in clips] == ["done", "stopped", "stopped"]
+    assert gen.progress(run)["stopped"] and len(calls) == 1
+
+
+def test_stopping_ends_the_stable_audio_3_that_is_running(tmp_path):
+    sa3 = checkout(tmp_path)
+    python = sa3 / ".venv/bin/python"
+    python.write_text("#!/bin/sh\nsleep 30\n")
+    python.chmod(0o755)
+    gen = generator(tmp_path, sa3=sa3, run=None)
+    run = gen.start_from_text(Ask(prompt="a hum", count=2))
+    for _ in range(500):
+        if gen._process is not None:
+            break
+        time.sleep(0.01)
+    began = time.monotonic()
+    gen.stop(run)
+    clips = finished(gen, run)
+    assert time.monotonic() - began < 5
+    assert [clip["state"] for clip in clips] == ["stopped", "stopped"]
+    assert not list(gen.cache.glob("*.wav"))
+
+
+def test_a_run_stopped_while_it_waits_makes_nothing(tmp_path):
+    calls, go_on = [], threading.Event()
+    gen = generator(tmp_path, run=stand_in(calls, wait=go_on))
+    first = gen.start_from_text(Ask(prompt="a hum", count=1))
+    second = gen.start_from_text(Ask(prompt="a hiss", count=2))
+    gen.stop(second)
+    go_on.set()
+    assert [clip["state"] for clip in finished(gen, first)] == ["done"]
+    assert [clip["state"] for clip in finished(gen, second)] == ["stopped", "stopped"]
+    assert len(calls) == 1
+
+
+def test_the_float_runner_loads_the_script_unchanged_but_for_its_wav_writer(tmp_path):
+    from audio_embed import sa3_float
+
+    script = tmp_path / "scripts" / "sa3_mlx.py"
+    script.parent.mkdir()
+    script.write_text(
+        "import sys\nimport numpy as np\nSAMPLE_RATE = 44100\n"
+        "def save_wav(path, audio, sample_rate=SAMPLE_RATE):\n    raise AssertionError('the 16-bit writer ran')\n"
+        "def main():\n    out = sys.argv[sys.argv.index('--out') + 1]\n"
+        "    save_wav(out, np.full((2, 4410), 1.5, dtype=np.float32))\n"
+    )
+    module = sa3_float.load(script)
+    out = tmp_path / "out.wav"
+    import sys
+    argv = sys.argv
+    sys.argv = [str(script), "--out", str(out)]
+    try:
+        module.main()
+    finally:
+        sys.argv = argv
+    made = splice.read_made(out)
+    assert made.shape == (4410, 2) and np.allclose(made, 1.5 * splice.FULL)
+
+
+def test_a_clip_that_comes_back_past_full_scale_is_turned_down_not_cut_off(tmp_path):
+    from audio_embed.sa3_float import write_float_wav
+
+    def loud(command, **how):
+        out = command[command.index("--out") + 1]
+        t = np.arange(44100) / 44100
+        tone = np.sin(2 * np.pi * 110 * t) * 2.0
+        write_float_wav(out, np.stack([tone, tone]), 44100)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    gen = generator(tmp_path, run=loud)
+    run = gen.start_from_text(Ask(prompt="a hum", count=1, seconds=1.0))
+    (clip,) = finished(gen, run)
+    samples = splice.read(gen.clip(clip["id"]))
+    assert abs(int(np.abs(samples).max()) - round(splice.CEILING)) <= 1
+    assert (np.abs(samples) >= splice.FULL).sum() == 0

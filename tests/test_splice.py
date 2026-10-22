@@ -101,3 +101,35 @@ def test_a_fade_out_takes_the_end_of_a_clip_down_to_nothing():
     tail = out[20000 - splice.FADE:, 0]
     assert tail[0] > 8900 and tail[-1] < 100 and np.all(np.diff(tail) <= 0)
     assert len(splice.fade_out(clip(100, 9000))) == 100   # a clip shorter than the fade
+
+
+def test_a_float_wav_past_full_scale_is_read_as_it_is_and_fitted_without_cutting_it_off(tmp_path):
+    from audio_embed.sa3_float import write_float_wav
+
+    t = np.arange(44100) / 44100
+    wave_ = np.sin(2 * np.pi * 220 * t) * 1.6   # 4 dB past full scale
+    write_float_wav(tmp_path / "loud.wav", np.stack([wave_, wave_ * 0.5]), 44100)
+    made = splice.read_made(tmp_path / "loud.wav")
+    assert made.shape == (44100, 2)
+    np.testing.assert_allclose(made[:, 0] / splice.FULL, wave_, atol=1e-6)
+    fitted = splice.fit(made)
+    assert abs(int(np.abs(fitted).max()) - round(splice.CEILING)) <= 1
+    # Turned down as a whole: the shape of the wave is kept, so no stretch of it sits flat at full scale.
+    assert (np.abs(fitted[:, 0]) >= splice.FULL).sum() == 0
+    np.testing.assert_allclose(fitted[:, 1], fitted[:, 0] * 0.5, atol=1)   # both sides by the same amount
+    assert np.corrcoef(fitted[:, 0], wave_)[0, 1] > 0.9999
+
+
+def test_a_clip_within_full_scale_is_left_exactly_as_it_was(tmp_path):
+    samples = (np.random.default_rng(1).uniform(-1, 1, (1000, 2)) * 32767).astype("<i2")
+    splice.write(tmp_path / "a.wav", samples)
+    assert np.array_equal(splice.fit(splice.read_made(tmp_path / "a.wav")), samples)
+
+
+def test_a_join_that_goes_past_full_scale_turns_the_whole_clip_down_alike():
+    original = clip(20000, 20000)
+    made = np.full((20000, 2), 40000.0)
+    out = splice.join(original, made, 8192, 16384)
+    scale = splice.CEILING / 40000
+    assert abs(int(out[0, 0]) - round(20000 * scale)) <= 1        # the kept stretch is turned down too
+    assert abs(int(out[10000, 0]) - round(40000 * scale)) <= 1    # by the same amount as the new one

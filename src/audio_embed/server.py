@@ -825,6 +825,12 @@ def create_app(db_path: Path) -> Starlette:
             return error("That run is not known. The server may have been restarted.", 404)
         return JSONResponse(progress)
 
+    def generate_stop(request):
+        """Stop a run: the clip being made is abandoned and no more are started."""
+        if not generator.stop(request.path_params["run"]):
+            return error("That run is not known. The server may have been restarted.", 404)
+        return JSONResponse({"stopping": True})
+
     def generated_listen(request):
         clip = generator.clip(request.path_params["clip"])
         if clip is None:
@@ -895,6 +901,7 @@ def create_app(db_path: Path) -> Starlette:
         Route("/api/moods/{name}", mood_remove, methods=["DELETE"]),
         Route("/api/generate", generate_start, methods=["POST"]),
         Route("/api/generate/{run}", generate_progress),
+        Route("/api/generate/{run}/stop", generate_stop, methods=["POST"]),
         Route("/api/generated", generated_from),
         Route("/api/generated/{clip}/peaks", generated_peaks),
         Route("/api/generated/{clip}/keep", generated_keep, methods=["POST"]),

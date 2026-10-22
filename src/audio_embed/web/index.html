@@ -207,6 +207,10 @@
   .gen-go button[type="submit"] { flex: none; white-space: nowrap; padding: 7px 18px; background: var(--accent); color: var(--on-accent); border: 0; border-radius: 5px; font-weight: 600; box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .14), 0 1px 2px rgba(0, 0, 0, .5); }
   .gen-go button[type="submit"]:hover { background: var(--accent-lit); }
   .gen-go button[type="submit"]:disabled { opacity: .55; cursor: default; background: var(--accent); }
+  .gen-go .gen-stop { flex: none; padding: 7px 18px; background: var(--tint); border: 1px solid var(--edge); border-radius: 5px; font-weight: 600; }
+  .gen-go .gen-stop:hover { border-color: var(--dim); background: var(--raised); }
+  .gen-go .gen-stop:disabled { opacity: .55; cursor: default; }
+  .gen-go [hidden] { display: none; }
   .gen-says { color: var(--dim); font-size: 13px; overflow-wrap: anywhere; }
   /* Keep sits where a library file has its bookmark, but it is a word, so it undoes the icon-button sizing. */
   .votes .keep-clip { width: auto; height: auto; padding: 2px 11px; background: var(--tint); border: 1px solid var(--edge); border-radius: 3px; color: var(--tape); font-size: 13px; white-space: nowrap; opacity: 1; }
@@ -328,7 +332,8 @@ let canGenerate = false; // Stable Audio 3 has been set up, so files can be gene
 let hideable = false;    // the server can hide files from searches (one started before that was added cannot)
 // What the generate panel is set to. Kept while the page is open, so the next file starts from the same settings.
 const gen = { prompt: '', avoid: '', distance: 'medium', more: false, count: 4, seconds: '', textSeconds: 10, model: 'medium', strength: 1,
-  make: 'variations', join: 'medium', add: 30, span: null, marker: null, of: null, from: 0, running: null };
+  make: 'variations', join: 'medium', add: 30, span: null, marker: null, of: null, from: 0, running: null,
+  seed: null };   // {value, name}: the seed of a clip to make the next ones from, or null for a new one each time
 
 function el(tag, props = {}, ...children) {
   const node = Object.assign(document.createElement(tag), props);
@@ -930,9 +935,31 @@ function genChoice(name, options, key, then) {
   return filterRow(name, ...chips);
 }
 
+// Every prompt and every "avoid" sent, newest last, across all files: the arrow keys go back through them as in a terminal.
+const HISTORY_KEEPS = 100;
+function said(key) {
+  try { const list = JSON.parse(recall(`said-${key}`) || '[]'); return Array.isArray(list) ? list : []; } catch { return []; }
+}
+function sayAgain(key, text) {
+  if (text) remember(`said-${key}`, JSON.stringify([...said(key).filter((t) => t !== text), text].slice(-HISTORY_KEEPS)));
+}
+
 function genText(key, label, placeholder) {
-  const input = el('input', { type: 'text', value: gen[key], placeholder, ariaLabel: label, maxLength: 300, spellcheck: false, autocomplete: 'off' });
-  input.oninput = () => { gen[key] = input.value; };
+  const input = el('input', { type: 'text', value: gen[key], placeholder, ariaLabel: label, maxLength: 300, spellcheck: false, autocomplete: 'off',
+    title: '↑ and ↓ go through what you typed here before' });
+  let back = 0, draft = '';   // how far back in the history the field is, and what was typed before going back
+  input.oninput = () => { gen[key] = input.value; back = 0; };
+  input.onkeydown = (e) => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    const list = said(key);
+    const to = Math.max(0, Math.min(list.length, back + (e.key === 'ArrowUp' ? 1 : -1)));
+    e.preventDefault();
+    if (to === back) return;
+    if (back === 0) draft = input.value;
+    back = to;
+    input.value = gen[key] = back ? list[list.length - back] : draft;
+    input.setSelectionRange(input.value.length, input.value.length);
+  };
   return filterRow(label, input);
 }
 
@@ -1059,6 +1086,23 @@ function showGenerate() {
     const clips = el('ol', { className: 'hits' });
     const says = el('span', { className: 'gen-says', role: 'status' });
     const go = el('button', { type: 'submit' });
+    const stop = el('button', { type: 'button', className: 'gen-stop', hidden: true, title: 'Abandon the clip being made and make no more' }, 'Stop');
+    // Running shows Stop in place of Generate.
+    const busy = (on) => { go.disabled = on; go.hidden = on; stop.hidden = !on; stop.disabled = false; };
+    stop.onclick = () => {
+      if (!gen.running) return;
+      stop.disabled = true;
+      says.textContent = 'Stopping';
+      fetch(`/api/generate/${gen.running.run}/stop`, { method: 'POST' }).catch(() => {});
+    };
+    const seedRow = filterRow('Seed');
+    seedRow.title = 'The first clip starts from this seed and the next ones from the numbers after it.';
+    gen.showSeed = () => {
+      seedRow.hidden = !gen.seed;
+      if (gen.seed) seedRow.replaceChildren(seedRow.firstChild, el('span', { className: 'gen-hint' }, `${gen.seed.value}, from ${gen.seed.name}`),
+        plain('New each time', () => { gen.seed = null; gen.showSeed(); }));
+    };
+    gen.showSeed();
     const label = () => { go.textContent = `Generate ${gen.count}`; };
     label();
     const model = body.models.length > 1 ? [genChoice('Model', body.models.map((m) => [m, GEN_MODELS[m] || m]), 'model')] : [];
@@ -1098,7 +1142,8 @@ function showGenerate() {
         ? [genText('prompt', 'Prompt', 'The sound to make, such as: a dark, ominous low drone'), genChoice('Length', TEXT_LENGTHS, 'textSeconds'), ...model]
         : [makes, genText('prompt', 'Prompt', 'What to add or change, such as: slow metallic shimmer'), far, join, adds, hint]),
       more,
-      el('div', { className: 'gen-go' }, go, fold, says));
+      seedRow,
+      el('div', { className: 'gen-go' }, go, stop, fold, says));
     fit();
 
     const shown = new Set();
@@ -1113,42 +1158,47 @@ function showGenerate() {
 
     const follow = (run) => fetch(`/api/generate/${run}`).then(async (r) => ({ ok: r.ok, body: await r.json() })).then(({ ok, body: progress }) => {
       if (mine !== ticket) return;
-      if (!ok) { says.textContent = progress.error; go.disabled = false; gen.running = null; return; }
+      if (!ok) { says.textContent = progress.error; busy(false); gen.running = null; return; }
       progress.clips.filter((clip) => clip.state === 'done').forEach((clip) => add({ ...clip, prompt: gen.sent.prompt, distance: gen.sent.distance, make: gen.sent.make }));
       const made = progress.clips.filter((clip) => clip.state === 'done').length;
       const failed = progress.clips.filter((clip) => clip.state === 'failed');
       if (!progress.done) {
-        says.textContent = `Making ${Math.min(progress.clips.length, made + failed.length + 1)} of ${progress.clips.length}`;
+        if (!progress.stopped) says.textContent = `Making ${Math.min(progress.clips.length, made + failed.length + 1)} of ${progress.clips.length}`;
         setTimeout(() => follow(run), 500);
         return;
       }
-      go.disabled = false;
+      busy(false);
       gen.running = null;
-      says.textContent = failed.length ? `${made} made, ${failed.length} failed: ${failed[0].error}` : `${made} made. Keep the ones you want; the rest are cleared out later.`;
-    }).catch(() => { if (mine === ticket) { says.textContent = 'The search server is not responding.'; go.disabled = false; } });
+      says.textContent = progress.stopped ? `Stopped. ${made} made.`
+        : failed.length ? `${made} made, ${failed.length} failed: ${failed[0].error}` : `${made} made. Keep the ones you want; the rest are cleared out later.`;
+    }).catch(() => { if (mine === ticket) { says.textContent = 'The search server is not responding.'; busy(false); } });
 
     panel.onsubmit = (e) => {
       e.preventDefault();
-      go.disabled = true;
+      busy(true);
+      stop.disabled = true;   // until the run has an id to stop
       says.textContent = 'Starting';
       const varied = !noSample && gen.make === 'variations';
       const filed = query.id ?? 'text';
       gen.sent = { prompt: gen.prompt.trim().replace(/\s+/g, ' '), distance: varied ? gen.distance : null, make: gen.make };
+      sayAgain('prompt', gen.sent.prompt);
+      sayAgain('avoid', gen.avoid.trim().replace(/\s+/g, ' '));
       fetch('/api/generate', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(noSample
-          ? { prompt: gen.prompt, avoid: gen.avoid, count: gen.count, seconds: gen.textSeconds, model: gen.model, strength: gen.strength }
+          ? { prompt: gen.prompt, avoid: gen.avoid, count: gen.count, seconds: gen.textSeconds, model: gen.model, strength: gen.strength, seed: gen.seed?.value ?? null }
           : { ...(working ? { clip: working.id, start: gen.from } : { id: query.id, start: query.start || 0 }),
             make: gen.make, span: gen.make === 'part' ? gen.span : null, marker: gen.make === 'longer' ? gen.marker : null,
             join: gen.join, add: gen.add, prompt: gen.prompt, avoid: gen.avoid, distance: gen.distance,
-            count: gen.count, seconds: gen.seconds || null, model: gen.model, strength: gen.strength }),
+            count: gen.count, seconds: gen.seconds || null, model: gen.model, strength: gen.strength, seed: gen.seed?.value ?? null }),
       }).then(async (r) => ({ ok: r.ok, body: await r.json() })).then(({ ok, body: started }) => {
         // Remembered beyond this view: choosing a clip to work from rebuilds it while the run goes on.
         if (ok) gen.running = { run: started.run, filed };
         if (mine !== ticket) return;
-        if (!ok) { says.textContent = started.error; go.disabled = false; return; }
+        if (!ok) { says.textContent = started.error; busy(false); return; }
+        stop.disabled = false;
         follow(started.run);
-      }).catch(() => { if (mine === ticket) { says.textContent = 'The search server is not responding.'; go.disabled = false; } });
+      }).catch(() => { if (mine === ticket) { says.textContent = 'The search server is not responding.'; busy(false); } });
     };
 
     if (noSample) column.append(origin, panel, clips);
@@ -1157,7 +1207,7 @@ function showGenerate() {
       return;
     }
     else column.append(origin, sample, panel, clips);
-    if (gen.running && gen.running.filed === (query.id ?? 'text')) { go.disabled = true; says.textContent = 'Making'; follow(gen.running.run); }
+    if (gen.running && gen.running.filed === (query.id ?? 'text')) { busy(true); says.textContent = 'Making'; follow(gen.running.run); }
     else if (!body.keeps_in) says.textContent = 'No folder has been chosen for kept clips yet, so clips can be made but not kept. Run "audio-embed generator --keep-in FOLDER" once.';
     panel.querySelector('input').focus();
   }).catch(() => { if (mine === ticket) note.textContent = 'The search server is not responding. Start it again with "uv run audio-embed serve".'; });
@@ -1364,10 +1414,16 @@ function row(hit, rank, model) {
   const like = hit.clip
     ? Object.assign(plain('Work from this', () => ask({ ...query, clip: hit.clip })), { className: 'plain like', title: 'Make this clip the sample: redo a part of it, loop it, make it longer or vary it again' })
     : el('button', { className: 'plain like', type: 'button' }, 'Find similar');
+  const reseed = hit.clip && hit.seed != null
+    ? [Object.assign(plain('Same seed', () => { gen.seed = { value: hit.seed, name: hit.name }; gen.showSeed?.(); }), {
+      className: 'plain like',
+      title: `Make the next clips from the noise this one started from (seed ${hit.seed}). With another prompt, strength or distance they stay close to it; another length starts from other noise.`,
+    })]
+    : [];
   const wave = el('canvas', { className: 'wave', ariaHidden: 'true' });
   const item = el('li', { className: 'hit' },
     el('div', { className: 'hit-head' },
-      el('span', { className: 'rank' }, String(rank)), el('div', { className: 'what' }, play, like),
+      el('span', { className: 'rank' }, String(rank)), el('div', { className: 'what' }, play, like, ...reseed),
       el('span', { className: 'at', title: long && !hit.at ? 'Where the passage that matched starts' : '' }, long ? `${hit.at || 'at'} ${clock(hit.start)}` : ''),
       el('span', { className: 'len' }, length(hit.duration)),
       el('span', { className: 'score', title: hit.figure == null ? 'How close the match is. Only comparable within one model.' : '' }, hit.figure ?? hit.score.toFixed(3)),

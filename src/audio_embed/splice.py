@@ -4,10 +4,13 @@ Stable Audio 3 can make one stretch of a clip anew while it hears the rest. It w
 in steps of 4096 samples and keeps the rest exactly only in its own compressed form,
 so this tool takes just the new stretch from what comes back and joins it into the
 clip it sent. Everything here works on 44.1 kHz 16-bit stereo, the WAV that
-`generate.cut` writes and Stable Audio 3 reads.
+`generate.cut` writes and Stable Audio 3 reads. What Stable Audio 3 writes back is
+32-bit float (see sa3_float.py), which can go past full scale; a clip is turned
+down as a whole when it does, never cut off.
 """
 
 import math
+import struct
 import wave
 from pathlib import Path
 
@@ -18,6 +21,9 @@ SR = 44100
 STEP = 4096
 # How long the old and the new audio overlap at each edge of a part: 30 ms.
 FADE = round(0.03 * SR)
+# Full scale in 16-bit units, and where the peak of a clip that went past it is brought down to: 0.3 dB below.
+FULL = 32767
+CEILING = FULL * 10 ** (-0.3 / 20)
 
 
 def read(path: Path) -> np.ndarray:
@@ -26,6 +32,39 @@ def read(path: Path) -> np.ndarray:
         if (f.getframerate(), f.getnchannels(), f.getsampwidth()) != (SR, 2, 2):
             raise ValueError(f"{path} is not a 44.1 kHz 16-bit stereo WAV.")
         return np.frombuffer(f.readframes(f.getnframes()), dtype="<i2").reshape(-1, 2).copy()
+
+
+def read_made(path: Path) -> np.ndarray:
+    """What Stable Audio 3 wrote, as (n, 2) floats in 16-bit units, so past full scale is past 32767.
+
+    Reads its 32-bit float WAV, and the 16-bit one it writes when run without sa3_float.py.
+    """
+    data = Path(path).read_bytes()
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        raise ValueError(f"{path} is not a WAV file.")
+    chunks, at = {}, 12
+    while at + 8 <= len(data):
+        name, size = data[at:at + 4], struct.unpack("<I", data[at + 4:at + 8])[0]
+        chunks.setdefault(name, data[at + 8:at + 8 + size])
+        at += 8 + size + size % 2
+    if b"fmt " not in chunks or b"data" not in chunks:
+        raise ValueError(f"{path} is not a WAV file.")
+    form, channels, rate, _, _, bits = struct.unpack("<HHIIHH", chunks[b"fmt "][:16])
+    if (rate, channels) != (SR, 2) or (form, bits) not in ((1, 16), (3, 32)):
+        raise ValueError(f"{path} is not 44.1 kHz stereo 16-bit or 32-bit float.")
+    raw = chunks[b"data"]
+    if form == 1:
+        return np.frombuffer(raw[: len(raw) // 4 * 4], dtype="<i2").reshape(-1, 2).astype(np.float64)
+    return np.frombuffer(raw[: len(raw) // 8 * 8], dtype="<f4").reshape(-1, 2).astype(np.float64) * FULL
+
+
+def fit(samples: np.ndarray) -> np.ndarray:
+    """Samples in 16-bit units as 16-bit integers. A clip that goes past full scale is turned down as a whole to fit."""
+    out = np.asarray(samples, dtype=np.float64)
+    peak = float(np.abs(out).max()) if out.size else 0.0
+    if peak > FULL + 0.5:
+        out = out * (CEILING / peak)
+    return np.clip(np.rint(out), -32768, 32767).astype("<i2")
 
 
 def write(path: Path, samples: np.ndarray) -> None:
@@ -86,7 +125,7 @@ def join(original: np.ndarray, made: np.ndarray, start: int, end: int, fade: int
     if after:
         ramp = (np.arange(1, after + 1) / (after + 1))[:, None]
         out[end:end + after] = made[end:end + after] * (1 - ramp) + original[end:end + after] * ramp
-    return np.clip(np.rint(out), -32768, 32767).astype("<i2")
+    return fit(out)
 
 
 def fade_out(samples: np.ndarray, fade: int = FADE) -> np.ndarray:
@@ -95,4 +134,4 @@ def fade_out(samples: np.ndarray, fade: int = FADE) -> np.ndarray:
     n = min(fade, len(out))
     if n:
         out[len(out) - n:] *= (np.arange(n, 0, -1) / (n + 1))[:, None]
-    return np.clip(np.rint(out), -32768, 32767).astype("<i2")
+    return fit(out)

@@ -60,11 +60,15 @@ WEIGHTS = {
     "sfx": ["dit_sm-sfx_f16.npz", "same_s_encoder_f32.npz", "same_s_decoder_f32.npz", "t5gemma_f16.npz"],
     "music": ["dit_sm-music_f16.npz", "same_s_encoder_f32.npz", "same_s_decoder_f32.npz", "t5gemma_f16.npz"],
 }
+# Seeds are drawn from this many.
+SEEDS = 2**31
 # What to avoid has no effect at prompt strength 1, so asking for it raises the strength to this.
 AVOID_STRENGTH = 3.0
 # How many words of the prompt go into the name of a kept clip.
 NAME_WORDS = 8
 SETUP = "Run `audio-embed generator --sa3 FOLDER --keep-in FOLDER` once."
+# Runs Stable Audio 3's script so that it writes float, which is never cut off past full scale.
+FLOAT_RUNNER = Path(__file__).with_name("sa3_float.py")
 
 
 @dataclass(frozen=True)
@@ -83,6 +87,7 @@ class Ask:
     marker: float | None = None  # where new sound takes over, for longer; None: the end of the sample
     join: str = "medium"
     add: float = 30.0  # seconds of new sound, for longer
+    seed: int | None = None  # the first clip's seed, the next clips' the numbers after it; None: random
 
 
 def ask_from(body: dict) -> Ask:
@@ -95,8 +100,11 @@ def ask_from(body: dict) -> Ask:
         count = int(body.get("count", 4))
         strength = float(body.get("strength", 1.0))
         seconds = None if body.get("seconds") in (None, "") else float(body["seconds"])
+        seed = None if body.get("seed") in (None, "") else int(body["seed"])
     except (TypeError, ValueError):
-        raise ValueError("Count, length and prompt strength must be numbers.") from None
+        raise ValueError("Count, length, prompt strength and seed must be numbers.") from None
+    if seed is not None and not 0 <= seed < SEEDS:
+        raise ValueError(f"A seed is a whole number from 0 to {SEEDS - 1}.")
     distance, model = body.get("distance", "medium"), body.get("model", "medium")
     if distance not in DISTANCES:
         raise ValueError(f"How far must be one of: {', '.join(DISTANCES)}.")
@@ -133,7 +141,7 @@ def ask_from(body: dict) -> Ask:
         raise ValueError(f"Between 1 and {LONGEST_ASKED_S - MIN_KEPT_S:g} seconds can be added.")
     if marker is not None and not marker > 0:
         raise ValueError("The marker must be after the start of the sample.")
-    return Ask(text("prompt"), avoid, distance, strength, count, seconds, model, make, span, marker, join, add)
+    return Ask(text("prompt"), avoid, distance, strength, count, seconds, model, make, span, marker, join, add, seed)
 
 
 def passage(duration: float, matched_at: float, asked: float | None = None) -> tuple[float, float]:
@@ -244,7 +252,7 @@ def command(sa3: Path, ask: Ask, reference: Path | None, seconds: float, seed: i
     """
     dit, decoder = MODELS[ask.model]
     cmd = [
-        str(sa3 / ".venv/bin/python"), str(sa3 / "scripts/sa3_mlx.py"),
+        str(sa3 / ".venv/bin/python"), str(FLOAT_RUNNER), str(sa3 / "scripts/sa3_mlx.py"),
         "--prompt", ask.prompt, "--dit", dit, "--decoder", decoder,
     ]
     if reference is not None and part is not None:
@@ -360,13 +368,15 @@ def label_folder(locations: Path, folder: Path) -> bool:
 
 
 class Generator:
-    def __init__(self, cache: Path, sa3: Path | None, keep_root: Path | None, run=subprocess.run,
+    def __init__(self, cache: Path, sa3: Path | None, keep_root: Path | None, run=None,
                  cache_bytes: int = CACHE_BYTES) -> None:
         self.cache = cache
         self.sa3 = sa3
         self.keep_root = keep_root
         self.cache_bytes = cache_bytes
-        self._run = run  # what starts Stable Audio 3; tests pass a stand-in
+        self._run = run or self._spawn  # what starts Stable Audio 3; tests pass a stand-in
+        self._process: subprocess.Popen | None = None  # the Stable Audio 3 that is running, so a stop can end it
+        self._making: str | None = None  # the run it is making a clip for
         self._runs: dict[str, dict] = {}
         self._queue: queue.Queue = queue.Queue()
         self._worker: threading.Thread | None = None
@@ -437,21 +447,46 @@ class Generator:
         self._queue.put(run)
         return run["id"]
 
+    def _spawn(self, command: list[str], **how) -> subprocess.CompletedProcess:
+        """Run Stable Audio 3 as `subprocess.run` would, keeping hold of it so that a stop can end it."""
+        how.pop("capture_output", None)
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **how) as process:
+            self._process = process
+            try:
+                out, err = process.communicate()
+            finally:
+                self._process = None
+        return subprocess.CompletedProcess(command, process.returncode, out, err)
+
+    def stop(self, run_id: str) -> bool:
+        """Stop a run: the clip being made is abandoned and the rest are not started. False if the run is not known."""
+        run = self._runs.get(run_id)
+        if run is None:
+            return False
+        run["stop"] = True
+        process = self._process
+        if self._making == run_id and process is not None:
+            process.terminate()
+        return True
+
     def progress(self, run_id: str) -> dict | None:
         run = self._runs.get(run_id)
         if run is None:
             return None
-        return {"id": run["id"], "done": run["done"], "clips": [dict(clip) for clip in run["clips"]]}
+        return {"id": run["id"], "done": run["done"], "stopped": bool(run.get("stop")),
+                "clips": [dict(clip) for clip in run["clips"]]}
 
     def _work(self) -> None:
         while True:
             run = self._queue.get()
+            self._making = run["id"]
             try:
                 self._make(run)
             except Exception as e:  # the worker must outlive any one run
                 for clip in run["clips"]:
-                    if clip["state"] != "done":
-                        clip.update(state="failed", error=str(e)[:300])
+                    if clip["state"] not in ("done", "stopped"):
+                        clip.update(state="stopped" if run.get("stop") else "failed", error=None if run.get("stop") else str(e)[:300])
+            self._making = None
             run["done"] = True
 
     def _make(self, run: dict) -> None:
@@ -471,13 +506,19 @@ class Generator:
                     splice.write(reference, given)
                     part = (start, end, total)
             for clip in run["clips"]:
+                if run.get("stop"):
+                    clip["state"] = "stopped"
+                    continue
                 clip["state"] = "making"
-                seed = secrets.randbelow(2**31)
+                seed = secrets.randbelow(SEEDS) if ask.seed is None else (ask.seed + clip["n"] - 1) % SEEDS
                 out = Path(scratch) / f"{clip['id']}.wav"
                 result = self._run(
                     command(self.sa3, ask, reference, shape.out_s, seed, out, part),
                     cwd=self.sa3, capture_output=True, text=True,
                 )
+                if (result.returncode or not out.is_file()) and run.get("stop"):
+                    clip["state"] = "stopped"
+                    continue
                 if result.returncode or not out.is_file():
                     said = [line for line in (result.stderr or result.stdout or "").splitlines() if line.strip()]
                     clip.update(state="failed", error=(said[-1].strip() if said else "Stable Audio 3 made no file.")[:300])
@@ -485,12 +526,20 @@ class Generator:
                 length = shape.out_s
                 if part is not None:
                     try:
-                        kept = finish(ask.make, given, splice.read(out), part[0], part[1], by)
+                        kept = finish(ask.make, given, splice.read_made(out), part[0], part[1], by)
                     except ValueError as e:
                         clip.update(state="failed", error=str(e)[:300])
                         continue
                     splice.write(out, kept)
                     length = len(kept) / splice.SR
+                else:
+                    try:
+                        whole = splice.fit(splice.read_made(out))
+                    except ValueError as e:
+                        clip.update(state="failed", error=str(e)[:300])
+                        continue
+                    splice.write(out, whole)
+                    length = len(whole) / splice.SR
                 new = part is not None and ask.make != "loop"
                 story = {
                     "clip": clip["id"], "n": clip["n"], "key": run["key"], "name": run["name"],
@@ -505,7 +554,7 @@ class Generator:
                 # The story first, so a clip in the cache always has one.
                 self._story_file(clip["id"]).write_text(json.dumps(story, ensure_ascii=False), encoding="utf-8")
                 shutil.move(out, self.cache / f"{clip['id']}.wav")
-                clip.update(state="done", seconds=length)
+                clip.update(state="done", seconds=length, seed=seed)
                 self._trim(self._in_use())
 
     def _story_file(self, clip_id: str) -> Path:

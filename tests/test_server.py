@@ -66,3 +66,11 @@ def test_memberships_say_every_collection_a_file_is_in(site):
     site.page.post("/api/collections/Drones", json={"id": rain, "keep": True})
     site.page.post("/api/collections/Drones", json={"id": wind, "keep": True})
     assert site.page.get("/api/memberships").json() == {str(rain): ["Drones", "Picks"], str(wind): ["Drones"]}
+
+
+def test_a_run_can_be_stopped_from_the_page(site, monkeypatch):
+    calls = []
+    monkeypatch.setattr(server.generate.Generator, "stop", lambda self, run: calls.append(run) or run == "known")
+    assert site.page.post("/api/generate/known/stop").json() == {"stopping": True}
+    assert site.page.post("/api/generate/unknown/stop").status_code == 404
+    assert calls == ["known", "unknown"]
