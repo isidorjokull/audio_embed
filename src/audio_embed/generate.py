@@ -64,6 +64,9 @@ WEIGHTS = {
 SEEDS = 2**31
 # What to avoid has no effect at prompt strength 1, so asking for it raises the strength to this.
 AVOID_STRENGTH = 3.0
+# The shortest stretch of a clip that can be kept, and the fade where a clip is cut short (5 ms) so it does not click.
+SHORTEST_KEPT_S = 0.1
+TRIM_FADE = round(0.005 * 44100)
 # How many words of the prompt go into the name of a kept clip.
 NAME_WORDS = 8
 SETUP = "Run `audio-embed generator --sa3 FOLDER --keep-in FOLDER` once."
@@ -285,6 +288,25 @@ def kept_name(stem: str, prompt: str, taken: set[str], make: str = "variations")
     return f"{start} {n}.wav"
 
 
+def trimmed(samples: np.ndarray, trim: tuple[float, float]) -> np.ndarray:
+    """The stretch of a clip from `trim[0]` to `trim[1]` seconds, with a few milliseconds' fade where it was cut inside the clip.
+
+    A ValueError says, in words for the page, why it cannot be cut there.
+    """
+    start, end = (round(t * splice.SR) for t in trim)
+    end = min(end, len(samples))
+    if not 0 <= start < end or end - start < SHORTEST_KEPT_S * splice.SR:
+        raise ValueError(f"Mark at least {SHORTEST_KEPT_S:g} seconds of the clip to keep.")
+    out = samples[start:end].astype(np.float64)
+    n = min(TRIM_FADE, len(out) // 2)
+    ramp = (np.arange(1, n + 1) / (n + 1))[:, None]
+    if start > 0:
+        out[:n] *= ramp
+    if end < len(samples):
+        out[len(out) - n:] *= ramp[::-1]
+    return splice.fit(out)
+
+
 def folder_name(name: str | None) -> str | None:
     """A name as one folder directly inside the kept folder, or None when nothing usable is left of it."""
     plain = " ".join(re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", name or "").split()).strip(". ")
@@ -324,6 +346,8 @@ def describe(made: dict) -> str:
         parts = ["Generated from text." if from_text else f'Generated from "{made["name"]}"{at}.']
         if step:
             parts.append(step[0].upper() + step[1:])
+    if made.get("trim"):
+        parts.append(f"Kept from {tenths(made['trim'][0])} to {tenths(made['trim'][1])}.")
     if made["prompt"]:
         parts.append(f"Prompt: {made['prompt'].rstrip('.')}.")
     if made["avoid"]:
@@ -602,24 +626,33 @@ class Generator:
                 found.append({**story, "id": story["clip"], "kept": kept if kept and Path(kept).is_file() else None})
         return sorted(found, key=lambda s: (s["made"], s["n"]))
 
-    def keep(self, clip_id: str, into: str | None = None) -> Path:
+    def keep(self, clip_id: str, into: str | None = None, trim: tuple[float, float] | None = None) -> Path:
         """Copy a clip into the kept folder under a new name, with its story as its comment tag.
 
         `into` names a folder directly inside the kept folder (the kind of sound, say), made if it is not there.
+        With `trim` (start, end in seconds) only that stretch of the clip is kept.
         """
         clip, story = self.clip(clip_id), self.story(clip_id)
         if clip is None or story is None:
             raise RuntimeError("That clip is no longer in the cache. Generate it again.")
         if story.get("kept") and Path(story["kept"]).is_file():
             return Path(story["kept"])
+        samples, told = None, story  # `told` is what the comment tag says: a trim belongs to the kept file, not the clip
+        if trim is not None:
+            whole = splice.read(clip)
+            samples = trimmed(whole, trim)
+            told = {**story, "trim": [round(trim[0], 2), round(min(trim[1], len(whole) / splice.SR), 2)]}
         if self.keep_root is None or not (self.keep_root / MARKER).is_file():
             where = "No folder has been chosen" if self.keep_root is None else f"{self.keep_root} is not marked as the folder"
             raise RuntimeError(f"{where} for kept clips. {SETUP}")
         with self._lock, tempfile.TemporaryDirectory() as scratch:
             tagged = Path(scratch) / "tagged.wav"
+            if samples is not None:
+                clip = Path(scratch) / "trimmed.wav"
+                splice.write(clip, samples)
             result = subprocess.run(
                 ["ffmpeg", "-v", "error", "-y", "-i", str(clip), "-c", "copy", "-map_metadata", "-1",
-                 "-metadata", f"comment={describe(story)}", str(tagged)],
+                 "-metadata", f"comment={describe(told)}", str(tagged)],
                 capture_output=True, text=True,
             )
             if result.returncode:

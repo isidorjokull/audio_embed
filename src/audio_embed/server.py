@@ -879,9 +879,17 @@ def create_app(db_path: Path) -> Starlette:
             return error("That clip is no longer in the cache.", 404)
         return JSONResponse(audio.peaks(clip))
 
-    def generated_keep(request):
-        """Copy a clip into the kept folder, under its kind of sound, then index that folder so the clip can be searched."""
+    async def generated_keep(request):
+        """Copy a clip into the kept folder, under its kind of sound, then index that folder so the clip can be searched.
+
+        With {"trim": [start, end]} only that stretch of the clip is kept.
+        """
         clip_id = request.path_params["clip"]
+        body = await request.json() if await request.body() else {}
+        try:
+            trim = None if not body.get("trim") else (float(body["trim"][0]), float(body["trim"][1]))
+        except (TypeError, ValueError, IndexError):
+            return error("The stretch to keep must be two times in seconds.", 400)
         clip, story = generator.clip(clip_id), generator.story(clip_id)
         sound = None
         if clip is not None and story is not None and not story.get("kept"):
@@ -890,7 +898,9 @@ def create_app(db_path: Path) -> Starlette:
             except Exception:  # a clip whose kind cannot be told is kept in the top of the folder
                 pass
         try:
-            kept = generator.keep(clip_id, into=sound)
+            kept = generator.keep(clip_id, into=sound, trim=trim)
+        except ValueError as e:
+            return error(str(e), 400)
         except RuntimeError as e:
             return error(str(e), 409)
         hit, why = None, None

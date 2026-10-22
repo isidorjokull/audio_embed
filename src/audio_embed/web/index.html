@@ -200,6 +200,8 @@
   .sound { flex: none; margin-left: 10px; padding: 1px 8px; border-radius: 10px; background: var(--panel); font-size: 12px; }
   /* Takes room from the folder only while it shows. */
   .like { display: none; flex: none; font-size: 13px; white-space: nowrap; }
+  .untrim { flex: none; margin-left: 10px; font-size: 13px; white-space: nowrap; }
+  .untrim[hidden] { display: none; }
   .hit:hover .like, .hit:focus-within .like, .hit.current .like { display: inline; }
   .wave { display: block; width: 100%; height: 44px; margin-top: 6px; cursor: pointer; border-radius: 2px; }
 
@@ -1113,26 +1115,42 @@ function keepClipButton(hit) {
   button.onclick = () => {
     button.disabled = true;
     button.textContent = 'Keeping';
-    fetch(`/api/generated/${hit.clip}/keep`, { method: 'POST' }).then(async (r) => ({ ok: r.ok, body: await r.json() })).then(({ ok, body }) => {
-      if (!ok) { button.disabled = false; button.textContent = 'Keep'; button.title = body.error; document.querySelector('.gen-says')?.replaceChildren(body.error); return; }
+    fetch(`/api/generated/${hit.clip}/keep`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trim: hit.trim || null }) })
+      .then(async (r) => ({ ok: r.ok, body: await r.json() })).then(({ ok, body }) => {
+      if (!ok) { button.disabled = false; button.textContent = hit.trim ? 'Keep part' : 'Keep'; button.title = body.error; document.querySelector('.gen-says')?.replaceChildren(body.error); return; }
       hit.kept = body.kept;
       hit.file = body.hit?.id ?? null;
       button.textContent = 'Kept';
       button.title = `Kept as ${body.kept}`;
       // Now a library file: it can go in a collection, be found similar to, and be shown in Finder.
       if (hit.file != null) button.after(keepButton(hit));
+      button.closest('.hit')?.querySelector('.untrim')?.setAttribute('hidden', '');
       document.querySelector('.gen-says')?.replaceChildren(body.not_indexed
         ? `Kept as ${body.kept} in ${body.folder}, but it could not be indexed yet (${body.not_indexed}).`
         : `Kept as ${body.kept} in ${body.folder}. It is now in the index.`);
-    }).catch(() => { button.disabled = false; button.textContent = 'Keep'; });
+    }).catch(() => { button.disabled = false; button.textContent = hit.trim ? 'Keep part' : 'Keep'; });
   };
   return button;
 }
 
 // Marking on the sample's waveform. A drag marks the part to redo, or moves the passage that variations
-// and a loop are made from; for Longer a click sets where new sound takes over. A plain click still plays.
-// `passage` gives the passage a run would use now, and `moveTo` is told where a moved one starts.
-function markOn(item, passage, moveTo) {
+// and a loop are made from, and a drag of either edge of the passage (or of the part) makes it shorter or longer;
+// for Longer a click sets where new sound takes over. A plain click still plays.
+// `passage` gives the passage a run would use now, `moveTo` is told where a moved one starts, and `resized` its new length.
+const EDGE_PX = 7;          // how near an edge the pointer must be to take hold of it
+const LONGEST_PASSAGE = 120; // seconds; as LONGEST_ASKED_S in generate.py
+const tenths = (s) => Math.round(s * 10) / 10;
+const clamp = (x, low, high) => Math.max(low, Math.min(high, x));
+
+// Which of `edges` (times in seconds) is under the pointer on a waveform, or -1.
+function edgeAt(canvas, duration, edges, e) {
+  const box = canvas.getBoundingClientRect(), x = e.clientX - box.left;
+  let found = -1, best = EDGE_PX;
+  edges.forEach((t, i) => { const d = Math.abs((t / duration) * box.width - x); if (d <= best) { best = d; found = i; } });
+  return found;
+}
+
+function markOn(item, passage, moveTo, resized) {
   const canvas = item.querySelector('canvas'), hit = item._hit;
   const play = canvas.onclick;
   const at = (e) => {
@@ -1140,16 +1158,25 @@ function markOn(item, passage, moveTo) {
     return Math.round(Math.max(0, Math.min(1, (e.clientX - box.left) / box.width)) * hit.duration * 100) / 100;
   };
   const show = () => {
-    item.querySelector('.at').textContent = hit.duration > hit.window * 1.05 ? `uses from ${clock(hit.start)}` : '';
+    item.querySelector('.at').textContent = hit.duration > hit.window * 1.05 ? `uses ${length(hit.window)} from ${clock(hit.start)}` : '';
     draw(item);
   };
   const place = () => { [hit.start, hit.window] = passage(); show(); };
   const moves = gen.make === 'variations' || gen.make === 'loop';
   const movable = () => moves && hit.duration > hit.window * 1.05;
-  let from = null, grip = 0, dragged = false;
-  canvas.style.cursor = gen.make === 'part' ? 'crosshair' : gen.make === 'longer' ? 'col-resize' : movable() ? 'grab' : '';
+  const shortest = gen.make === 'loop' ? 2 : 1;
+  const longest = Math.min(hit.duration, LONGEST_PASSAGE);
+  // The edges that can be pulled: those of the passage (the ends of the waveform while it is all of the sample),
+  // or those of the part to redo.
+  const edges = () => (moves ? (hit.duration > shortest ? [hit.start, hit.start + hit.window] : [])
+    : gen.make === 'part' && hit.part ? hit.part : []);
+  const resting = gen.make === 'part' ? 'crosshair' : gen.make === 'longer' ? 'col-resize' : movable() ? 'grab' : '';
+  canvas.style.cursor = resting;
+  let from = null, grip = 0, dragged = false, edge = -1;
   canvas.onpointerdown = (e) => {
-    if (gen.make === 'longer' || (moves && !movable())) return;
+    if (gen.make === 'longer') return;
+    edge = edgeAt(canvas, hit.duration, edges(), e);
+    if (edge < 0 && moves && !movable()) return;
     from = at(e);
     // Held inside the passage, it moves from there; held outside, its middle comes to the pointer.
     grip = from >= hit.start && from <= hit.start + hit.window ? from - hit.start : hit.window / 2;
@@ -1158,20 +1185,92 @@ function markOn(item, passage, moveTo) {
     e.preventDefault();   // a drag that leaves the waveform selects no text
   };
   canvas.onpointermove = (e) => {
-    if (from == null) return;
+    if (from == null) {
+      if (gen.make !== 'longer') canvas.style.cursor = edgeAt(canvas, hit.duration, edges(), e) >= 0 ? 'ew-resize' : resting;
+      return;
+    }
     const to = at(e);
     if (!dragged && (Math.abs(to - from) / hit.duration) * canvas.clientWidth < 4) return;   // a click that wobbled
     dragged = true;
-    if (moves) { hit.start = Math.max(0, Math.min(hit.duration - hit.window, Math.round((to - grip) * 10) / 10)); show(); }
+    if (edge >= 0 && moves) {
+      // One edge follows the pointer and the other stays, within the shortest and longest a passage can be.
+      const a = hit.start, b = hit.start + hit.window;
+      const [na, nb] = edge === 0 ? [clamp(to, Math.max(0, b - longest), b - shortest), b] : [a, clamp(to, a + shortest, Math.min(hit.duration, a + longest))];
+      hit.start = tenths(na);
+      hit.window = Math.min(hit.duration - hit.start, tenths(nb - hit.start));
+      show();
+    } else if (edge >= 0) {
+      const other = hit.part[1 - edge];
+      gen.span = hit.part = [Math.min(other, to), Math.max(other, to)];
+      place();
+    } else if (moves) { hit.start = Math.max(0, Math.min(hit.duration - hit.window, Math.round((to - grip) * 10) / 10)); show(); }
     else { gen.span = hit.part = [Math.min(from, to), Math.max(from, to)]; place(); }
   };
-  canvas.onpointerup = () => { if (from != null && dragged && moves) moveTo(hit.start); from = null; };
-  canvas.onpointercancel = () => { from = null; };
+  canvas.onpointerup = () => {
+    if (from != null && dragged && moves) {
+      if (edge >= 0) resized(hit.start, hit.window); else moveTo(hit.start);
+    }
+    from = null;
+    edge = -1;
+  };
+  canvas.onpointercancel = () => { from = null; edge = -1; };
   canvas.onclick = (e) => {
     if (dragged) { dragged = false; return; }   // the click that ends a drag
     if (gen.make === 'longer') { gen.marker = hit.marker = Math.max(1, at(e)); place(); return; }
     play(e);
   };
+}
+
+// On a clip that has not been kept, a drag on its waveform marks the stretch to keep, and its edges can be pulled
+// after. Only that stretch plays, and Keep keeps only it. A loop is kept whole: cut, it would not loop.
+function trimOn(item) {
+  const canvas = item.querySelector('canvas'), hit = item._hit;
+  const play = canvas.onclick;
+  const whole = item.querySelector('.untrim');
+  const at = (e) => {
+    const box = canvas.getBoundingClientRect();
+    return tenths(clamp((e.clientX - box.left) / box.width, 0, 1) * hit.duration);
+  };
+  const show = () => {
+    const button = item.querySelector('.keep-clip');
+    if (hit.trim && hit.trim[1] - hit.trim[0] < 0.1) hit.trim = null;
+    item.querySelector('.at').textContent = hit.trim ? `keeps ${length(hit.trim[1] - hit.trim[0])} from ${clock(hit.trim[0])}` : '';
+    whole.hidden = !hit.trim || !!hit.kept;
+    if (button && !hit.kept) {
+      button.textContent = hit.trim ? 'Keep part' : 'Keep';
+      button.title = hit.trim ? `Keep only ${tenths(hit.trim[0])} s to ${tenths(hit.trim[1])} s of this clip (K)` : 'Save this clip to your library and make it searchable (K)';
+    }
+    draw(item);
+  };
+  whole.onclick = () => { hit.trim = null; show(); };
+  let from = null, dragged = false, edge = -1;
+  canvas.onpointerdown = (e) => {
+    if (hit.kept) return;
+    edge = hit.trim ? edgeAt(canvas, hit.duration, hit.trim, e) : -1;
+    from = at(e);
+    dragged = false;
+    canvas.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  };
+  canvas.onpointermove = (e) => {
+    if (from == null) {
+      canvas.style.cursor = !hit.kept && hit.trim && edgeAt(canvas, hit.duration, hit.trim, e) >= 0 ? 'ew-resize' : '';
+      return;
+    }
+    const to = at(e);
+    if (!dragged && (Math.abs(to - from) / hit.duration) * canvas.clientWidth < 4) return;
+    dragged = true;
+    const other = edge >= 0 ? hit.trim[1 - edge] : from;
+    hit.trim = [Math.min(other, to), Math.max(other, to)];
+    show();
+  };
+  canvas.onpointerup = () => { from = null; edge = -1; };
+  canvas.onpointercancel = () => { from = null; edge = -1; };
+  canvas.onclick = (e) => {
+    if (dragged) { dragged = false; return; }
+    play(e);
+  };
+  show();
 }
 
 function showGenerate() {
@@ -1203,17 +1302,24 @@ function showGenerate() {
     const sample = el('ol', { className: 'hits' });
     const passage = () => genPassage(base.duration, working ? gen.from : query.start || 0, body.longest);
     const moveTo = (start) => { if (working) gen.from = start; else { query.start = start; keepAddress(); } };
+    // A passage whose edges were dragged has a length of its own, which none of the Length choices is.
+    const resized = (start, seconds) => {
+      gen.seconds = seconds;
+      lengths.querySelectorAll('.chip').forEach((chip, i) => { chip.ariaPressed = String(CLIP_LENGTHS[i][0] === seconds); });
+      moveTo(start);
+      fit();
+    };
     const showSample = () => {
       if (noSample) return;
       const [from, seconds] = passage();
       const item = row(listed({ ...base }, {
-        start: from, window: seconds, at: 'uses from',
+        start: from, window: seconds, at: `uses ${length(seconds)} from`,
         part: gen.make === 'part' ? gen.span : null,
         marker: gen.make === 'longer' ? gen.marker ?? base.duration : null,
       }), 1, null);
       sample.replaceChildren(item);
       waveforms([item]);
-      markOn(item, passage, moveTo);
+      markOn(item, passage, moveTo, resized);
     };
 
     const clips = el('ol', { className: 'hits' });
@@ -1255,9 +1361,10 @@ function showGenerate() {
       lengths.hidden = gen.make === 'part' || gen.make === 'longer';
       const stretch = !noSample && base.duration > passage()[1] * 1.05;   // there is more sample than passage
       hint.textContent = {
-        part: 'Drag on the waveform above to mark the part to redo.',
+        part: 'Drag on the waveform above to mark the part to redo, and its edges to change it.',
         longer: 'New sound follows on from the highlighted stretch. Click the waveform above to end it earlier, before a fade. A prompt that names the sound keeps it closer; without one a long addition wanders.',
-      }[gen.make] || (stretch ? 'Drag the highlighted stretch on the waveform above to choose the passage the clips are made from.' : '');
+      }[gen.make] || (stretch ? 'Drag the highlighted stretch on the waveform above to choose the passage the clips are made from, or drag its edges to make it shorter or longer.'
+        : !noSample && base.duration > (gen.make === 'loop' ? 2 : 1) ? 'Drag either end of the waveform above to make the clips from only part of the sample.' : '');
       showSample();
     };
     const makes = genChoice('Make', MAKES, 'make', () => { fit(); keepAddress(); });
@@ -1286,6 +1393,7 @@ function showGenerate() {
       const item = row(clipHit(clip, shown.size), shown.size, null);
       clips.append(item);
       waveforms([item]);
+      if (!item._hit.loops) trimOn(item);
     };
     body.clips.forEach(add);
 
@@ -1591,6 +1699,7 @@ function row(hit, rank, model) {
   const like = hit.clip
     ? Object.assign(plain('Work from this', () => ask({ ...query, clip: hit.clip })), { className: 'plain like', title: 'Make this clip the sample: redo a part of it, loop it, make it longer or vary it again' })
     : el('button', { className: 'plain like', type: 'button' }, 'Find similar');
+  const untrim = hit.clip ? [Object.assign(plain('Keep whole', () => {}), { className: 'plain untrim', hidden: true, title: 'Forget the marked stretch: keep the whole clip' })] : [];
   const reseed = hit.clip && hit.seed != null
     ? [Object.assign(plain('Same seed', () => { gen.seed = { value: hit.seed, name: hit.name }; gen.showSeed?.(); }), {
       className: 'plain like',
@@ -1600,7 +1709,7 @@ function row(hit, rank, model) {
   const wave = el('canvas', { className: 'wave', ariaHidden: 'true' });
   const item = el('li', { className: 'hit' },
     el('div', { className: 'hit-head' },
-      el('span', { className: 'rank' }, String(rank)), el('div', { className: 'what' }, play, like, ...reseed),
+      el('span', { className: 'rank' }, String(rank)), el('div', { className: 'what' }, play, like, ...reseed, ...untrim),
       el('span', { className: 'at', title: long && !hit.at ? 'Where the passage that matched starts' : '' }, long ? `${hit.at || 'at'} ${clock(hit.start)}` : ''),
       el('span', { className: 'len' }, length(hit.duration)),
       el('span', { className: 'score', title: hit.figure == null ? 'How close the match is. Only comparable within one model.' : '' }, hit.figure ?? hit.score.toFixed(3)),
@@ -1611,7 +1720,7 @@ function row(hit, rank, model) {
   item.classList.toggle('offline', hit.audio === 'none');
   item.style.setProperty('--nth', Math.min(rank, 8));
   item.classList.toggle('current', !!current && current.id === hit.id);
-  play.onclick = () => load(hit, long ? hit.start : 0);
+  play.onclick = () => load(hit, hit.trim ? hit.trim[0] : long ? hit.start : 0);
   if (!hit.clip) like.onclick = () => ask({ kind: 'like', id: hit.id, name: hit.name });
   wave.onclick = (e) => {
     const box = wave.getBoundingClientRect();
@@ -1657,6 +1766,13 @@ function draw(item) {
     const a = (hit.part[0] / hit.duration) * w, b = (hit.part[1] / hit.duration) * w;
     g.globalAlpha = 0.3; g.fillStyle = hue; g.fillRect(a, 0, Math.max(b - a, 2), h);
     g.globalAlpha = 1; g.fillRect(a, 0, 1.5, h); g.fillRect(Math.max(a, b - 1.5), 0, 1.5, h);
+  }
+  if (hit.trim) {
+    // What is not kept is dimmed over, and the stretch kept is edged.
+    const a = (hit.trim[0] / hit.duration) * w, b = (hit.trim[1] / hit.duration) * w;
+    g.globalAlpha = 0.6; g.fillStyle = style.getPropertyValue('--desk').trim();
+    g.fillRect(0, 0, a, h); g.fillRect(b, 0, w - b, h);
+    g.globalAlpha = 1; g.fillStyle = hue; g.fillRect(a, 0, 1.5, h); g.fillRect(Math.max(a, b - 1.5), 0, 1.5, h);
   }
   if (hit.marker != null) {
     const x = Math.min(w - 2, (hit.marker / hit.duration) * w);
@@ -1790,7 +1906,11 @@ function showTime() {
   redrawCurrent();
 }
 let timing = false;   // the clock is being redrawn on every frame
-function keepTime() { showTime(); timing = playing(); if (timing) requestAnimationFrame(keepTime); }
+function keepTime() {
+  // A clip with a stretch marked to keep plays only that stretch.
+  if (current?.trim && !looping() && playing() && position() >= current.trim[1]) { turn(false); seek(current.trim[0]); }
+  showTime(); timing = playing(); if (timing) requestAnimationFrame(keepTime);
+}
 function showPlaying() {
   const on = playing();
   $('toggle').innerHTML = on ? ICON.pause : ICON.play;

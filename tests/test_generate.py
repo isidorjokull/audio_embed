@@ -1004,3 +1004,28 @@ def test_a_clip_that_comes_back_past_full_scale_is_turned_down_not_cut_off(tmp_p
     samples = splice.read(gen.clip(clip["id"]))
     assert abs(int(np.abs(samples).max()) - round(splice.CEILING)) <= 1
     assert (np.abs(samples) >= splice.FULL).sum() == 0
+
+
+def test_a_clip_can_be_kept_trimmed_with_short_fades_where_it_was_cut(tmp_path):
+    gen = generator(tmp_path)
+    run = gen.start_from_text(Ask(prompt="a hum", count=1, seconds=2.0))
+    (clip,) = finished(gen, run)
+    whole = splice.read(gen.clip(clip["id"]))
+    kept = gen.keep(clip["id"], trim=(0.5, 1.25))
+    part = splice.read_made(kept)
+    assert len(part) == round(0.75 * splice.SR)
+    middle = slice(generate.TRIM_FADE, len(part) - generate.TRIM_FADE)
+    assert np.array_equal(part[middle], whole[round(0.5 * splice.SR):][: len(part)][middle])
+    assert abs(part[0, 0]) < abs(whole[round(0.5 * splice.SR), 0]) or whole[round(0.5 * splice.SR), 0] == 0
+    assert "Kept from 0:00.5 to 0:01.2." in tags(kept)["comment"] or "Kept from 0:00.5 to 0:01.3." in tags(kept)["comment"]
+    # The clip in the cache is whole, and says nothing of the trim.
+    assert len(splice.read(gen.clip(clip["id"]))) == len(whole) and "trim" not in gen.story(clip["id"])
+
+
+@pytest.mark.parametrize("trim", [(1.0, 1.05), (1.5, 1.0), (-1, 0.5), (3.0, 4.0)])
+def test_a_trim_that_keeps_nothing_is_refused(tmp_path, trim):
+    gen = generator(tmp_path)
+    (clip,) = finished(gen, gen.start_from_text(Ask(prompt="a hum", count=1, seconds=2.0)))
+    with pytest.raises(ValueError, match="Mark at least"):
+        gen.keep(clip["id"], trim=trim)
+    assert not list(gen.keep_root.rglob("*.wav"))
