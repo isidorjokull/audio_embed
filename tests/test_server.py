@@ -163,3 +163,26 @@ def test_files_like_a_collection_leave_out_its_own(site):
         assert [hit["name"] for hit in hits] == ["wind"], how
     assert site.page.get("/api/similar?model=clap&collection=Weather&how=most").status_code == 400
     assert site.page.get("/api/similar?model=clap&collection=Empty").json() == []
+
+
+def test_a_key_heard_in_the_audio_fills_in_for_a_name_that_gives_none(site, monkeypatch):
+    from audio_embed import keys
+
+    monkeypatch.setattr(server, "RELOAD_EVERY_S", 0)
+    drone = write_wav(site.lib / "drone Eb.wav", 311)
+    site.reindex()
+    Store(site.data / "index.db").set_labels({str(drone): {("key", "Eb")}})
+    estimates = keys.Keys(keys.beside(site.data / "index.db"))
+    estimates.put(str(site.files["rain"]), 1, 1.0, ("Am", keys.SURE + 0.05))
+    estimates.put(str(site.files["wind"]), 1, 1.0, ("C", keys.SURE - 0.05))  # not sure enough to use
+    estimates.put(str(drone), 1, 1.0, ("G", keys.SURE + 0.1))  # the name says otherwise, and the name wins
+
+    def found(pick):
+        hits = site.page.get(f"/api/search?model=clap&q=anything&f=key:{pick}").json()
+        return {hit["name"]: hit["estimated_key"] for hit in hits}
+
+    assert found("Am") == {"rain": "Am"}
+    assert found("D%23") == {"drone Eb": None}  # spelled with a sharp, like every key on the page
+    assert found("G") == found("C") == {}
+    offered = {group["kind"]: group["values"] for group in site.page.get("/api/library").json()["filters"]}
+    assert offered["key"] == [{"value": "Am", "count": 1}, {"value": "D#", "count": 1}]

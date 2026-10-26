@@ -40,15 +40,15 @@ def channel_count(path: Path) -> int:
     return int(out.stdout.strip().split(",")[0])
 
 
-def decode(path: Path, sr: int) -> np.ndarray:
-    """Decode to mono float32 at `sr`.
+def decode(path: Path, sr: int, seconds: float | None = None) -> np.ndarray:
+    """Decode to mono float32 at `sr`, only the first `seconds` when given.
 
     Channels are averaged here rather than by ffmpeg, which refuses to downmix
     layouts it has no matrix for (ambisonic and other many-channel files).
     """
     channels = channel_count(path)
     proc = subprocess.Popen(
-        ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0",
+        ["ffmpeg", "-v", "error", *(["-t", str(seconds)] if seconds else []), "-i", str(path), "-map", "0:a:0",
          "-ar", str(sr), "-f", "f32le", "-"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )

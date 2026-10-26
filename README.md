@@ -124,6 +124,7 @@ uv run audio-embed similar path/to/a/file.wav
 | `index FOLDER [--model clap] [--tag LABEL]` | Index new or changed files under a folder. `--tag` marks them all with a label of yours. |
 | `labels` | Rebuild the filter labels of every indexed file. |
 | `outlines` | Build the waveform of any indexed file that has none yet. |
+| `keys` | Estimate the key of any indexed file that has no estimate yet (indexing does this for new files). |
 | `serve [--port 8765] [--no-open]` | Run the browser page. |
 | `search "text" [-k 10]` | Search from the terminal. |
 | `similar FILE [-k 10]` | Find files that sound like a file. |
@@ -166,6 +167,19 @@ To change the automatic sound categories, put your own list in `data/categories.
 ```json
 [{ "name": "Drone", "description": "a sustained low drone" }]
 ```
+
+## Estimated keys
+
+The key filter lists the key in a file's name where there is one. For a file whose name gives
+none, it uses the key [Essentia](https://essentia.upf.edu) hears in the first 30 seconds of its
+audio, but only where Essentia is sure: on files with a key in their name, those sure guesses
+had the root note right about seven times in ten (single notes nine in ten), and major and
+minor are mixed up more often than that. Most drums, foley and noise get no guess at all. A
+guessed key shows as "≈ Am" on the result. Keys are spelled with sharps throughout, so "Eb" and
+"D#" are one choice.
+
+New files get their guess when indexed; `uv run audio-embed keys` makes one for files indexed
+before this existed.
 
 ## Collections
 
@@ -290,6 +304,7 @@ render folder if you set one up and the folder for kept variations if you name o
 |---|---|---|
 | `index.db` | The index | Re-index to rebuild |
 | `outlines.db` | Stored waveforms | Rebuilt as needed |
+| `keys.db` | Keys estimated from the audio | Rebuilt by `audio-embed keys` (not for files gone online-only) |
 | `previews/` | Converted copies of files a browser cannot play | Rebuilt as needed |
 | `generating/` | Variations you have not kept (up to 500 MB, oldest dropped first) | Unkept clips are gone |
 | `feedback.jsonl` | Your votes | Gone |

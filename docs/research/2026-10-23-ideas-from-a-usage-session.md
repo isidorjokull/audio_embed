@@ -70,8 +70,25 @@ dependency (47 MB installed; wheels for this Mac exist, measured); the own FFT v
 and about 10 points worse. Like outlines, an estimate needs the audio, so it would be stored
 beside the index, not in `labels` (which `audio-embed labels` rebuilds from names alone).
 
-**Decision needed:** worth adding as an "estimated key" filter for tonal files, and if so,
-Essentia or the plain version?
+**Decided, 2026-10-25: built, with Essentia** (`keys.py`, `audio-embed keys`). Before building,
+the line for "sure" was measured again (`scripts/key_strength.py`, 766 files with a key in their
+name, 287 named as tonal, 149 named as drums, foley or noise; first 30 s at 48 kHz):
+
+| Strength at least | Passages kept | Root note right | Single notes right | Tonal files passing | Drums, foley, noise passing |
+|---|---|---|---|---|---|
+| (any) | 100% | 50% | 70% | 100% | 100% |
+| 0.75 | 73% | 56% | 80% | 61% | 18% |
+| 0.8 | 55% | 61% | 84% | 49% | 8% |
+| 0.85 | 35% | 65% | 92% | 34% | 4% |
+| 0.9 | | | | 12% | 1% |
+
+0.85 was chosen: about 7 in 10 right over passages and notes together, and the few "not tonal"
+files that still pass are mostly pitched after all (bowed metal, ambient synth presets). Tried and
+dropped as gates: pitch salience (noise scored higher than tonal files), agreement between the
+two halves of a file (no better than strength alone, and it halves the files kept), and the
+margin between the best and second-best key. At 16 kHz (EmbeddingGemma's rate) the results were
+the same (70% right above 0.85), so the indexer estimates from whichever model's samples it has.
+A key in the name always wins over an estimate.
 
 ---
 

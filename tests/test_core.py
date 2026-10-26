@@ -678,6 +678,77 @@ def test_indexing_stores_an_outline_and_the_outlines_command_fills_in_the_rest(t
     assert "2 outlines stored, 0 to build" in capsys.readouterr().out
 
 
+def chord(*pitches, seconds=3.0, sr=8000):
+    """Notes with a few harmonics each, as mono float32."""
+    t = np.arange(int(seconds * sr)) / sr
+    return (0.1 * sum(np.sin(2 * np.pi * f * h * t) / h for f in pitches for h in (1, 2, 3, 4))).astype(np.float32)
+
+
+def test_every_key_is_spelled_one_way():
+    from audio_embed.keys import spelled
+
+    assert [spelled(k) for k in ("C", "Eb", "D#", "Ebm", "Bbm", "F#m", "Db", "Cb")] == ["C", "D#", "D#", "D#m", "A#m", "F#m", "C#", "B"]
+
+
+def test_a_key_is_heard_in_a_chord_and_nothing_in_silence():
+    pytest.importorskip("essentia")
+    from audio_embed.keys import estimate
+
+    assert estimate(chord(220, 261.63, 329.63), 8000)[0] == "Am"
+    assert estimate(chord(164.81, 207.65, 246.94), 8000)[0] == "E"
+    assert estimate(np.zeros(3 * 8000, dtype=np.float32), 8000) is None
+    assert estimate(chord(220, seconds=0.1), 8000) is None  # too short to tell
+
+
+def test_estimates_are_stored_per_file_version_and_only_sure_ones_are_used(tmp_path):
+    from audio_embed.keys import SURE, Keys
+
+    estimates = Keys(tmp_path / "keys.db")
+    estimates.put("/lib/pad.wav", 100, 1.5, ("Am", SURE + 0.01))
+    estimates.put("/lib/hiss.wav", 50, 2.5, ("C#", SURE - 0.01))
+    estimates.put("/lib/silence.wav", 10, 3.5, None)  # stored, so it is not tried again
+    again = Keys(tmp_path / "keys.db")
+    assert again.stamps() == {"/lib/pad.wav": (100, 1.5), "/lib/hiss.wav": (50, 2.5), "/lib/silence.wav": (10, 3.5)}
+    assert again.sure() == {"/lib/pad.wav": "Am"}
+
+
+def test_indexing_estimates_a_key_once_and_the_keys_command_fills_in_the_rest(tmp_path, capsys, monkeypatch):
+    from argparse import Namespace
+
+    from audio_embed import cli, keys
+
+    heard = []
+    monkeypatch.setattr(keys, "estimate", lambda samples, sr: heard.append(sr) or ("A", 0.9))
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    write_wav(lib / "one.wav", 1, seconds=1.5)
+    write_wav(lib / "two.wav", 2, seconds=0.5)
+    db = tmp_path / "data" / "index.db"
+    store = Store(db)
+    index_folder(store, FakeEmbedder(), lib)
+    second = FakeEmbedder()
+    second.name = "other"
+    index_folder(store, second, lib)
+    assert len(heard) == 2  # once per file, not once per model
+    estimates = keys.Keys(keys.beside(db))
+    assert estimates.sure() == {str(lib / "one.wav"): "A", str(lib / "two.wav"): "A"}
+
+    # Lose one estimate and change the other file: the command estimates exactly those two.
+    estimates.db.execute("DELETE FROM keys WHERE path = ?", (str(lib / "one.wav"),))
+    estimates.db.commit()
+    write_wav(lib / "two.wav", 2, seconds=0.75)
+    monkeypatch.undo()  # the command's worker processes use the real estimate
+    pytest.importorskip("essentia")
+    cli.cmd_keys(Namespace(db=db, jobs=2), store)
+    assert "1 keys estimated, 2 to estimate" in capsys.readouterr().out
+    stamps = keys.Keys(keys.beside(db)).stamps()
+    for name in ("one.wav", "two.wav"):
+        stat = (lib / name).stat()
+        assert stamps[str(lib / name)] == (stat.st_size, stat.st_mtime)
+    cli.cmd_keys(Namespace(db=db, jobs=2), store)
+    assert "2 keys estimated, 0 to estimate" in capsys.readouterr().out
+
+
 def fake_transcode(calls):
     def transcode(source, out):
         calls.append(source.name)

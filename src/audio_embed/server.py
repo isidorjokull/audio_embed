@@ -21,7 +21,7 @@ from starlette.applications import Starlette
 from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 
-from . import audio, classify, duplicates, facets, generate, labels, models, renders, search
+from . import audio, classify, duplicates, facets, generate, keys, labels, models, renders, search
 from .cli import LOCATIONS, common_root, embed_file, index_folder, load_embedder, render_files
 from .feedback import Feedback
 from .hidden import Hidden
@@ -70,12 +70,14 @@ class Library:
         self.outlines = Outlines(beside(db_path))
         self.renders = renders.beside(db_path)
         self.hidden = Hidden(db_path.parent / "hidden.json")
+        self.keys = keys.Keys(keys.beside(db_path))
+        self._estimated = (None, 0.0, {})  # (keys.db mtime when read, when, path -> sure estimated key)
         self._matrices: dict[str, Matrix] = {}
         self._loaded_mtime = None
         self._loaded_at = 0.0
         self.categories = classify.load_categories(db_path.parent / "categories.json")
         self._category_vectors = None
-        self._facets = {}  # id(matrix) -> (matrix, sound category per file, filter index)
+        self._facets = {}  # id(matrix) -> (matrix, estimates read, sound category per file, filter index, estimated key per file)
         self._vectors = {}  # id(matrix) -> (matrix, one vector per file, path -> position)
         self._roots = {}  # id(matrix) -> (matrix, the folder all its files share)
         self._duplicates = {}  # id(matrix) -> (matrix, sets of identical files)
@@ -151,15 +153,37 @@ class Library:
     def ready(self, name: str) -> bool:
         return name in self._embedders
 
+    def estimated(self) -> dict[str, str]:
+        """path -> the sure estimated key of a file (see keys.py), re-read when keys.db changes.
+
+        Like the index, it is re-read at most every RELOAD_EVERY_S while something is writing to it.
+        """
+        with self._lock:
+            mtime = self.keys.path.stat().st_mtime
+            read_mtime, read_at, found = self._estimated
+            if mtime != read_mtime and (time.monotonic() - read_at > RELOAD_EVERY_S or read_mtime is None):
+                self._estimated = (mtime, time.monotonic(), self.keys.sure())
+            return self._estimated[2]
+
     def filters(self, matrix: Matrix):
         """(sound category per file, filter index) for a matrix.
 
         The sound category comes from CLAP (see classify.py), so it is None for
-        files CLAP has not indexed. Every other kind comes from `matrix.labels`.
+        files CLAP has not indexed. Every other kind comes from `matrix.labels`,
+        but for the key of a file whose name gives none, which is estimated from its audio.
         """
+        _, _, sounds, index, _ = self._filtered(matrix)
+        return sounds, index
+
+    def guessed(self, matrix: Matrix) -> list[str | None]:
+        """The estimated key of each file of a matrix: None for a file whose name gives its key, or with no sure estimate."""
+        return self._filtered(matrix)[4]
+
+    def _filtered(self, matrix: Matrix):
+        estimated = self.estimated()
         cached = self._facets.get(id(matrix))
-        if cached is not None and cached[0] is matrix:
-            return cached[1], cached[2]
+        if cached is not None and cached[0] is matrix and cached[1] is estimated:
+            return cached
         clap = self.matrices().get(classify.MODEL)
         sound_of = {}
         if clap is not None:
@@ -174,12 +198,21 @@ class Library:
         per_file = [
             {**labels, **({"sound": [sound]} if sound else {})} for sound, labels in zip(sounds, extra)
         ]
-        for labels in per_file:
+        guessed = []
+        for path, labels in zip(matrix.paths, per_file):
             if "bpm" in labels:
                 labels["bpm"] = sorted({r for r in map(facets.tempo_range, labels["bpm"]) if r})
-        index = facets.build(per_file)
-        self._facets[id(matrix)] = (matrix, sounds, index)
-        return sounds, index
+            # A key in the name always wins over one heard in the audio.
+            if "key" in labels:
+                labels["key"] = sorted({keys.spelled(k) for k in labels["key"]})
+                guessed.append(None)
+            else:
+                guessed.append(estimated.get(path))
+                if guessed[-1]:
+                    labels["key"] = [guessed[-1]]
+        cached = (matrix, estimated, sounds, facets.build(per_file), guessed)
+        self._facets[id(matrix)] = cached
+        return cached
 
     def sound_for(self, sample: str | None, clip: Path) -> str | None:
         """The sound category a generated clip is filed under: that of the library file it was made from.
@@ -306,13 +339,14 @@ class Library:
 
 def hits_json(
     matrix: Matrix, model: str, hits: list[search.Hit], vote=lambda path: 0, sounds=None, root=None,
-    heard=lambda path: "original",
+    heard=lambda path: "original", estimated=None,
 ) -> list[dict]:
     """`vote` gives the saved thumbs up (1) or down (-1) for a path under the current search.
 
     `sounds` is the sound category of each file of the matrix, when known. `root` is the
     folder all of the matrix's files share; pass it when known, since finding it reads every path.
     `heard` says what a path plays from: "original", "render", or "none" when it cannot be played.
+    `estimated` is the estimated key of each file of the matrix, where it has one (Library.guessed).
     """
     root = root or common_root(matrix.paths)
     out = []
@@ -330,6 +364,7 @@ def hits_json(
             "window": models.EMBEDDERS[model].window_s,
             "tags": hit.tags,
             "sound": sounds[hit.index] if sounds else None,
+            "estimated_key": estimated[hit.index] if estimated else None,
             "vote": vote(hit.path),
             "audio": heard(hit.path),
         })
@@ -428,7 +463,7 @@ def create_app(db_path: Path) -> Starlette:
         """Result rows for files picked by position rather than by a search."""
         sounds, _ = library.filters(matrix)
         hits = [search.Hit(matrix.paths[i], 0.0, 0.0, i, matrix.tags[i]) for i in positions]
-        return hits_json(matrix, model, hits, sounds=sounds, root=library.root(matrix), heard=heard)
+        return hits_json(matrix, model, hits, sounds=sounds, root=library.root(matrix), heard=heard, estimated=library.guessed(matrix))
 
     def page(request):
         return FileResponse(PAGE, headers={"Cache-Control": "no-store"})
@@ -470,7 +505,8 @@ def create_app(db_path: Path) -> Starlette:
         vector, keep = steered(request, matrix, model, vector, asked, keep)
         hits = search.rank(matrix, vector, limit(request), keep=keep)
         return JSONResponse(
-            hits_json(matrix, model, hits, lambda p: feedback.verdict(asked, p), sounds, library.root(matrix), heard)
+            hits_json(matrix, model, hits, lambda p: feedback.verdict(asked, p), sounds, library.root(matrix), heard,
+                      library.guessed(matrix))
         )
 
     def similar(request):
@@ -489,7 +525,8 @@ def create_app(db_path: Path) -> Starlette:
         vector, keep = steered(request, matrix, model, vector, asked, keep)
         hits = search.rank(matrix, vector, limit(request), exclude=str(path), keep=keep)
         return JSONResponse(
-            hits_json(matrix, model, hits, lambda p: feedback.verdict(asked, p), sounds, library.root(matrix), heard)
+            hits_json(matrix, model, hits, lambda p: feedback.verdict(asked, p), sounds, library.root(matrix), heard,
+                      library.guessed(matrix))
         )
 
     def like_collection(request, matrix):
@@ -507,7 +544,8 @@ def create_app(db_path: Path) -> Starlette:
         query, every = search.blend(means[[where[path] for path in paths]], how)
         sounds, keep = narrowed(request, matrix)
         hits = search.rank(matrix, query, limit(request), exclude=set(paths), keep=keep, every=every)
-        return JSONResponse(hits_json(matrix, request.query_params["model"], hits, sounds=sounds, root=library.root(matrix), heard=heard))
+        return JSONResponse(hits_json(matrix, request.query_params["model"], hits, sounds=sounds, root=library.root(matrix), heard=heard,
+                                      estimated=library.guessed(matrix)))
 
     async def vote(request):
         """Save a thumbs up (1), thumbs down (-1) or cleared vote (0) on one result of one search."""

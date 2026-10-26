@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import audio, generate, renders, search
+from . import audio, generate, keys, renders, search
 from .labels import nfc
 from .outlines import Outlines, beside
 from .store import Store
@@ -29,10 +29,11 @@ def load_embedder(name: str):
     return models.load(name)
 
 
-def embed_file(embedder, path: Path):
-    """Returns (duration_s, spans in seconds, vectors, waveform outline) for a file.
+def embed_file(embedder, path: Path, key: bool = False):
+    """Returns (duration_s, spans in seconds, vectors, waveform outline, estimated key) for a file.
 
     Spans and vectors cover the non-silent windows; the outline covers the whole file.
+    The key is estimated only when `key` is set (see keys.estimate), and is None otherwise.
     """
     samples = audio.decode(path, embedder.sr)
     spans = [
@@ -46,7 +47,8 @@ def embed_file(embedder, path: Path):
     ]
     vecs = np.concatenate(batches) if batches else np.zeros((0, 0), dtype=np.float32)
     seconds = [(a / embedder.sr, b / embedder.sr) for a, b in spans]
-    return len(samples) / embedder.sr, seconds, vecs, audio.outline(samples)
+    found = keys.estimate(samples, embedder.sr) if key else None
+    return len(samples) / embedder.sr, seconds, vecs, audio.outline(samples), found
 
 
 def index_path(store: Store) -> Path:
@@ -64,6 +66,8 @@ def index_folder(store: Store, embedder, root: Path, tag: str | None = None) -> 
 
     files = audio.find_audio(root)
     outlines = Outlines(beside(index_path(store)))
+    estimates = keys.Keys(keys.beside(index_path(store)))
+    estimated = estimates.stamps()
     known = store.indexed(embedder.name)
     # macOS accepts an accented folder name composed or decomposed, so the same file can turn
     # up under two spellings. It keeps the one it was first indexed under.
@@ -91,13 +95,17 @@ def index_folder(store: Store, embedder, root: Path, tag: str | None = None) -> 
     failed = []
     seconds = 0.0
     for path, stat in tqdm(todo, desc=embedder.name, unit="file", disable=not todo):
+        # Estimated once per version of a file, by whichever model reaches it first.
+        stamp = (stat.st_size, stat.st_mtime)
         try:
-            duration, spans, vecs, levels = embed_file(embedder, path)
+            duration, spans, vecs, levels, found = embed_file(embedder, path, key=estimated.get(names[path]) != stamp)
         except RuntimeError as e:
             failed.append((path, str(e)))
             continue
         store.put(embedder.name, names[path], stat.st_size, stat.st_mtime, duration, spans, vecs)
         outlines.put(names[path], stat.st_size, stat.st_mtime, levels)
+        if estimated.get(names[path]) != stamp:
+            estimates.put(names[path], stat.st_size, stat.st_mtime, found)
         seconds += duration
     if todo:
         print(f"[{embedder.name}] embedded {seconds / 3600:.2f} h of audio")
@@ -256,7 +264,7 @@ def cmd_similar(args, store: Store) -> None:
         query = search.file_vector(matrix, str(path))
         if query is None:
             # Not in the index: embed it now.
-            _, _, vecs, _ = embed_file(load_embedder(name), path)
+            vecs = embed_file(load_embedder(name), path)[2]
             if not len(vecs):
                 sys.exit(f"{path} is silent")
             query = search.unit_mean(vecs)
@@ -327,6 +335,46 @@ def cmd_outlines(args, store: Store) -> None:
             else:
                 outlines.put(path, size, mtime, levels)
     print(f"built {len(todo) - failed}" + (f", {failed} could not be read" if failed else ""))
+
+
+def _estimate_file(item):
+    """(item, estimate or None, whether it could be read), for `cmd_keys`'s worker processes."""
+    try:
+        return item, keys.estimate(audio.decode(Path(item[0]), 44100, keys.SECONDS), 44100), True
+    except RuntimeError:
+        return item, None, False
+
+
+def cmd_keys(args, store: Store) -> None:
+    """Estimate the key of every indexed file that does not have an estimate for its current version."""
+    from concurrent.futures import ProcessPoolExecutor
+
+    from tqdm import tqdm
+
+    estimates = keys.Keys(keys.beside(args.db))
+    have = estimates.stamps()
+    todo = []
+    for path in store.paths():
+        try:
+            stat = os.stat(path)
+        except OSError:
+            continue  # moved or deleted since it was indexed
+        if stat.st_size and have.get(path) != (stat.st_size, stat.st_mtime):
+            todo.append((path, stat.st_size, stat.st_mtime))
+    print(f"{len(have)} keys estimated, {len(todo)} to estimate")
+
+    failed = 0
+    # Estimating is CPU work in Essentia, not waiting on ffmpeg, so it is spread over processes rather than threads.
+    with ProcessPoolExecutor(args.jobs) as pool:
+        for (path, size, mtime), found, read in tqdm(
+            pool.map(_estimate_file, todo, chunksize=16), total=len(todo), desc="keys", unit="file"
+        ):
+            if read:
+                estimates.put(path, size, mtime, found)
+            else:
+                failed += 1
+    print(f"{len(estimates.sure())} files have a sure estimate (strength {keys.SURE} or more)"
+          + (f"; {failed} could not be read" if failed else ""))
 
 
 def cmd_duplicates(args, store: Store) -> None:
@@ -410,6 +458,10 @@ def main() -> None:
 
     p = sub.add_parser("outlines", help="build the waveform of every indexed file that has none yet")
     p.set_defaults(fn=cmd_outlines)
+    p.add_argument("--jobs", type=int, default=6, help="files read at once (default: %(default)s)")
+
+    p = sub.add_parser("keys", help="estimate the key of every indexed file from its audio, for the key filter")
+    p.set_defaults(fn=cmd_keys)
     p.add_argument("--jobs", type=int, default=6, help="files read at once (default: %(default)s)")
 
     p = sub.add_parser(
