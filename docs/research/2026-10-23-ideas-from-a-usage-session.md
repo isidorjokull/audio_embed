@@ -4,7 +4,8 @@ Researched 2026-10-23, overnight, from the list in `festure_ideas.md`. **No mode
 (the user's instruction for the night): no CLAP, no EmbeddingGemma, no Stable Audio 3. What
 was measured used signal processing only (FFTs, Essentia's key and beat trackers), reading
 the library and the index without writing to either. The scripts are in `scripts/` next to
-this file.
+this file. The tempo experiment was run the next day, 2026-10-24, with Stable Audio 3, on the
+user's go-ahead.
 
 How sure each finding is:
 
@@ -31,9 +32,16 @@ for Stable Audio 3 that returns audio 5 dB over, through the real runner: the ke
 peaks at -0.3 dBFS with no flat tops (measured). The real script loads through the runner
 and its writer is swapped (verified, without calling its `main`).
 
-**Still to hear.** One real generation, to confirm by ear. A clip turned down is quieter than
-its sample by the amount it went over; if that is a nuisance, a gentle limiter on the peaks
-only is the alternative.
+**Measured with the real model, 2026-10-26.** Four variations of the kept clip "Piano hsequence -
+harmonic movement, keeping the stutters and resonances 1" with the settings in its comment tag
+(medium distance, prompt strength 3, medium model): two went past full scale and were turned
+down to exactly -0.30 dBFS, the other two peak at -0.39 and -0.10; none has a sample at full
+scale. Of the eleven "Piano hsequence" clips kept before the fix, five have flat-topped
+clipping: 258 to 53,096 samples at full scale, in up to 3,029 flat runs.
+
+**Still to hear.** Whether a clip turned down sounds right by ear. A clip turned down is
+quieter than its sample by the amount it went over; if that is a nuisance, a gentle limiter
+on the peaks only is the alternative.
 
 ---
 
@@ -105,9 +113,53 @@ within 4% of the named tempo, 65% counting double, half or triple time as right;
 error 2.5%. Many of those loops are pads and drones with no clear beat, so drum-led clips
 will read better.
 
-**Not measured: the experiment, once a model may run.** Generate 4 clips each at 90, 120 and
-140 BPM, with a drum-led prompt and with a pad prompt, from text and as variations of a loop
-with a known tempo. Read each with the beat tracker. About 15 minutes of generating.
+**Measured, 2026-10-24: the experiment.** 280 clips, read with the same beat tracker
+(scripts `tempo_sa3_generate.py`, `tempo_sa3_read.py`, `tempo_sa3_summary.py`). Asked 80, 90,
+100, 120, 140 and 160 BPM, and no tempo, by ending the prompt with ", 120 BPM"; seeds 1 to 4
+at every tempo, so only the prompt changes between tempos; the medium model and the small
+music model. From text: 12 s clips of a drum prompt, a pad prompt and an arpeggio prompt. As
+variations: of a 100 BPM drum loop from the library (`SD_DrumLoop_Groove_100.wav`, which the
+tracker reads as 99.9 with high confidence), at distance medium (0.6) and far (0.8). A clip
+takes about 3.4 s to make, so the whole run took 12 minutes.
+
+| | asked tempo, within 4% | counting half or double time | sample's 100 BPM kept |
+|---|---|---|---|
+| Drums from text, medium | 16 / 24 | 22 / 24 | |
+| Drums from text, music | 20 / 24 | 24 / 24 | |
+| Drum loop variation, medium distance (0.6), medium | 4 / 24 | 4 / 24 | 24 / 24 |
+| Drum loop variation, medium distance (0.6), music | 8 / 24 | 8 / 24 | 20 / 24 |
+| Drum loop variation, far (0.8), medium | 19 / 24 | 23 / 24 | 5 / 24 |
+| Drum loop variation, far (0.8), music | 21 / 24 | 24 / 24 | 4 / 24 |
+| Arpeggio from text, medium | 7 / 24 | 17 / 24 | |
+| Arpeggio from text, music | 6 / 24 | 16 / 24 | |
+| Pad from text, either model | 6 / 48 | 13 / 48 | |
+
+- **Drums follow the asked tempo, and exactly.** When a drum clip matched, it was within
+  0.2% of the asked tempo for most clips (the tracker's own precision); the misses are
+  half or double time, mostly at 80 and 160, where the two are hard to tell apart (and the
+  tracker reads either one as 162). Asked for no tempo, every drum clip from text came out
+  at 85 BPM (or 170), in both models.
+- **A variation takes the sample's tempo at medium distance and the prompt's when far.** At
+  0.6, the variations of the 100 BPM loop stayed at 100 whatever the prompt asked; at 0.8
+  they moved to the asked tempo (90 → 90, 120 → 120, 140 → 140 nearly every time). Without
+  a tempo in the prompt they stayed at 100 at both distances. So "far + a BPM in the prompt"
+  re-plays a loop at another tempo; *how much it still sounds like the loop* was not judged
+  (that needs listening).
+- **Arpeggios follow loosely.** About two in three are at the asked tempo or a simple ratio
+  of it (double, half, 3:2), but each tempo tends to come out at one fixed wrong ratio
+  across all four seeds (90 asked → 178 read, 160 → 107). The tracker is less sure of
+  these (median confidence 2.9 against 3.7 for drums), so part of this may be the tracker.
+- **Pads cannot be measured this way.** The tracker's confidence is around 1.5 (it is above
+  3.5 for clear drums); the readings are noise.
+
+**In short.** A BPM in the prompt works for drum-led material, from text and as a far
+variation of a loop, and lands on the tempo rather than near it. It is unreliable for
+tonal rhythmic material and meaningless for pads. It is still worth putting in the prompt
+when the user wants a tempo. **Done, 2026-10-26:** a Tempo field in the generate panel adds
+", N BPM" to the prompt, and offers the sample's named tempo with a click. Through the panel with
+the real model, "a tight funk drum loop, dry kick and snare" from text, seeds 7 to 9, read
+90.1, 90.1, 90.1 at 90 and 120.2, 119.7, 119.8 at 120. The 4096-sample step below still
+decides whether a clip *loops* at that tempo.
 
 **Inferred: why a loop cannot simply be made "at 120 BPM".** Stable Audio 3 works in steps of
 4096 samples (92.9 ms). A 4/4 bar at 120 BPM is 2.000 s, which is 21.5 steps, so a one-bar
@@ -193,7 +245,8 @@ Options, to choose from or mix:
 - **Shorter prompt words** (3 or 4 instead of 8), or the prompt's nouns only.
 - **On the page**, name a clip by its prompt instead of "Variation 3".
 
-**Decision needed:** the user's choice.
+**Decided, 2026-10-26: fewer prompt words.** A kept name now takes the first 4 words of the
+prompt (it took 8), and always the tempo when the prompt names one.
 
 ---
 

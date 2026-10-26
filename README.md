@@ -273,6 +273,12 @@ uv run audio-embed generator                                                    
   after it, so a run is repeatable. Every kept file's comment tag says its seed.
 - In the prompt and "avoid" fields, `↑` and `↓` go back through what you typed before, for every
   file, as in a terminal.
+- **Tempo** puts a tempo on the end of the prompt (", 120 BPM"), the way Stable Audio 3's own
+  prompt guide does; when the sample's name or tags give one, it is offered with a click. Drums
+  land on the asked tempo; a variation keeps the sample's tempo unless How far is Far; arpeggios
+  follow loosely and pads not at all (measured, see `docs/research/`). A **Loop** with a tempo
+  is cut to whole bars of 4/4 (1, 2, 4, 8...) from the start of the highlighted stretch, so it
+  keeps time with a grid to the sample; drag that start onto a downbeat.
 - **Generate from text**, next to the file count, makes clips from a description alone: whatever
   is in the search box becomes the prompt, and you pick a length and a model.
 - A new clip is temporary. **Keep** saves it as a WAV in the folder you named, with a comment

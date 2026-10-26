@@ -212,6 +212,7 @@
   .gen .filter-name { width: 6.4em; }
   .gen input[type="text"] { flex: 1; min-width: 12em; padding: 5px 10px; background: var(--well); border: 1px solid var(--rule); border-radius: 5px; box-shadow: var(--sunk); font-size: 14px; }
   .gen input[type="text"]::placeholder { color: var(--dim); }
+  .gen input.gen-bpm { flex: none; width: 5em; min-width: 0; }
   .gen input[type="text"]:focus { outline: none; border-color: var(--accent-ink); box-shadow: var(--sunk), 0 0 0 3px color-mix(in srgb, var(--accent-ink) 28%, transparent); }
   .gen .plain { flex: none; font-size: 13px; }
   .gen-more { display: grid; gap: 10px; }
@@ -371,7 +372,7 @@ let canGenerate = false; // Stable Audio 3 has been set up, so files can be gene
 let hideable = false;    // the server can hide files from searches (one started before that was added cannot)
 // What the generate panel is set to. Kept while the page is open, so the next file starts from the same settings.
 const gen = { prompt: '', avoid: '', distance: 'medium', more: false, count: 4, seconds: '', textSeconds: 10, model: 'medium', strength: 1,
-  make: 'variations', join: 'medium', add: 30, span: null, marker: null, of: null, from: 0, running: null,
+  make: 'variations', join: 'medium', add: 30, span: null, marker: null, of: null, from: 0, running: null, bpm: '',
   seed: null };   // {value, name}: the seed of a clip to make the next ones from, or null for a new one each time
 
 function el(tag, props = {}, ...children) {
@@ -1381,6 +1382,15 @@ function showGenerate() {
       showSample();
     };
     const makes = genChoice('Make', MAKES, 'make', () => { fit(); keepAddress(); });
+    // A tempo goes on the end of the prompt. The sample's own, from its name or tags, is a click away.
+    const bpm = el('input', { type: 'text', className: 'gen-bpm', inputMode: 'decimal', value: gen.bpm, placeholder: 'none', ariaLabel: 'Tempo', maxLength: 5, autocomplete: 'off' });
+    const ownTempo = el('span', { className: 'gen-hint' });
+    const showTempo = () => ownTempo.replaceChildren(...(body.tempo && Number(gen.bpm) !== body.tempo
+      ? [plain(`${body.tempo}, the sample's`, () => { gen.bpm = bpm.value = String(body.tempo); showTempo(); fit(); })] : []));
+    bpm.oninput = () => { gen.bpm = bpm.value.trim(); showTempo(); fit(); };
+    showTempo();
+    const tempo = filterRow('Tempo', bpm, el('span', { className: 'gen-hint' }, 'BPM'), ownTempo);
+    tempo.title = 'Added to the end of the prompt, as ", 120 BPM". Drums follow it closely. A variation keeps the sample\'s tempo unless How far is Far. Pads take no notice of it.';
     // From text, the length and the model decide the most, so they are not folded away.
     const more = el('div', { className: 'gen-more', hidden: !gen.more },
       genText('avoid', 'Avoid', 'What to steer away from, such as: drums, vocals'),
@@ -1392,8 +1402,8 @@ function showGenerate() {
     fold.onclick = () => { gen.more = !gen.more; more.hidden = !gen.more; fold.ariaExpanded = String(gen.more); fold.textContent = gen.more ? 'Less' : 'More'; };
     const panel = el('form', { className: 'gen' },
       ...(noSample
-        ? [genText('prompt', 'Prompt', 'The sound to make, such as: a dark, ominous low drone'), genChoice('Length', TEXT_LENGTHS, 'textSeconds'), ...model]
-        : [makes, genText('prompt', 'Prompt', 'What to add or change, such as: slow metallic shimmer'), far, join, adds, hint]),
+        ? [genText('prompt', 'Prompt', 'The sound to make, such as: a dark, ominous low drone'), tempo, genChoice('Length', TEXT_LENGTHS, 'textSeconds'), ...model]
+        : [makes, genText('prompt', 'Prompt', 'What to add or change, such as: slow metallic shimmer'), tempo, far, join, adds, hint]),
       more,
       seedRow,
       el('div', { className: 'gen-go' }, go, stop, fold, says));
@@ -1440,14 +1450,14 @@ function showGenerate() {
       fetch('/api/generate', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(noSample
-          ? { prompt: gen.prompt, avoid: gen.avoid, count: gen.count, seconds: gen.textSeconds, model: gen.model, strength: gen.strength, seed: gen.seed?.value ?? null }
+          ? { prompt: gen.prompt, bpm: gen.bpm || null, avoid: gen.avoid, count: gen.count, seconds: gen.textSeconds, model: gen.model, strength: gen.strength, seed: gen.seed?.value ?? null }
           : { ...(working ? { clip: working.id, start: gen.from } : { id: query.id, start: query.start || 0 }),
             make: gen.make, span: gen.make === 'part' ? gen.span : null, marker: gen.make === 'longer' ? gen.marker : null,
-            join: gen.join, add: gen.add, prompt: gen.prompt, avoid: gen.avoid, distance: gen.distance,
+            join: gen.join, add: gen.add, prompt: gen.prompt, bpm: gen.bpm || null, avoid: gen.avoid, distance: gen.distance,
             count: gen.count, seconds: gen.seconds || null, model: gen.model, strength: gen.strength, seed: gen.seed?.value ?? null }),
       }).then(async (r) => ({ ok: r.ok, body: await r.json() })).then(({ ok, body: started }) => {
         // Remembered beyond this view: choosing a clip to work from rebuilds it while the run goes on.
-        if (ok) gen.running = { run: started.run, filed };
+        if (ok) { gen.running = { run: started.run, filed }; gen.sent.prompt = started.prompt ?? gen.sent.prompt; }
         if (mine !== ticket) return;
         if (!ok) { says.textContent = started.error; busy(false); return; }
         stop.disabled = false;

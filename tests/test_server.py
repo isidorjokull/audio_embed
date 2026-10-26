@@ -186,3 +186,24 @@ def test_a_key_heard_in_the_audio_fills_in_for_a_name_that_gives_none(site, monk
     assert found("G") == found("C") == {}
     offered = {group["kind"]: group["values"] for group in site.page.get("/api/library").json()["filters"]}
     assert offered["key"] == [{"value": "Am", "count": 1}, {"value": "D#", "count": 1}]
+
+
+def test_the_generate_view_offers_the_tempo_in_the_sample_name(site, monkeypatch):
+    monkeypatch.setattr(server, "RELOAD_EVERY_S", 0)
+    loop = write_wav(site.lib / "groove 100bpm.wav", 200)
+    site.reindex()
+    Store(site.data / "index.db").set_labels({str(loop): {("bpm", "100")}})
+    assert site.page.get(f"/api/generated?from={site.file_id(loop)}").json()["tempo"] == 100
+    assert site.page.get(f"/api/generated?from={site.file_id(site.files['rain'])}").json()["tempo"] is None
+    assert site.page.get("/api/generated?text=1").json()["tempo"] is None
+
+
+def test_a_run_says_the_prompt_it_was_sent_with_the_tempo_in_it(site, monkeypatch):
+    asked = []
+    monkeypatch.setattr(server.generate.Generator, "problem", lambda self, model: None)
+    monkeypatch.setattr(server.generate.Generator, "start_from_text", lambda self, ask: asked.append(ask) or "run1")
+    started = site.page.post("/api/generate", json={"prompt": "tight drums", "bpm": 120}).json()
+    assert started == {"run": "run1", "prompt": "tight drums, 120 BPM"}
+    assert asked[0].prompt == "tight drums, 120 BPM"
+    refused = site.page.post("/api/generate", json={"prompt": "drums", "bpm": 500})
+    assert refused.status_code == 400 and "tempo" in refused.json()["error"]

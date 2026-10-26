@@ -855,13 +855,15 @@ def create_app(db_path: Path) -> Starlette:
 
     def generated_from(request):
         """What a generate view shows: the file (none with ?text), the clips made so far, and what is ready."""
-        source, key = None, generate.FROM_TEXT
+        source, key, tempo = None, generate.FROM_TEXT, None
         if "text" not in request.query_params:
             found = library.entry(int(request.query_params.get("from", -1)))
             if found is None:
                 return error("That file is not in the index.", 404)
             model, matrix, position = found
             source, key = listed(matrix, model, [position])[0], matrix.paths[position]
+            named = (getattr(matrix, "labels", None) or [{}] * len(matrix.paths))[position].get("bpm")
+            tempo = float(named[0]) if named else None
         ready = generator.models()
         # A clip of this view that the panel should work from in place of the file.
         working_from, asked = None, request.query_params.get("clip")
@@ -875,6 +877,8 @@ def create_app(db_path: Path) -> Starlette:
             "problem": None if ready else generator.problem("medium"),
             "keeps_in": str(generator.keep_root) if generator.keep_root else None,
             "longest": generate.LONGEST_ASKED_S,
+            # The tempo the sample's name or tags give, for the panel to offer.
+            "tempo": tempo,
             "working_from": working_from,
             "gone": bool(asked) and working_from is None,
         })
@@ -900,17 +904,20 @@ def create_app(db_path: Path) -> Starlette:
             return error(why, 409)
         try:
             if clip_id:
-                return JSONResponse({"run": generator.start_from_clip(str(clip_id), ask, start)})
-            if from_text:
-                return JSONResponse({"run": generator.start_from_text(ask)})
-            _, matrix, position = found
-            path = Path(matrix.paths[position])
-            _, source = library.heard_from(path)
-            if source is None:
-                return error("The original is online-only and its render is not within reach, so there is nothing to generate from.", 409)
-            return JSONResponse({"run": generator.start(source, str(path), path.stem, matrix.durations[position], start, ask)})
+                run = generator.start_from_clip(str(clip_id), ask, start)
+            elif from_text:
+                run = generator.start_from_text(ask)
+            else:
+                _, matrix, position = found
+                path = Path(matrix.paths[position])
+                _, source = library.heard_from(path)
+                if source is None:
+                    return error("The original is online-only and its render is not within reach, so there is nothing to generate from.", 409)
+                run = generator.start(source, str(path), path.stem, matrix.durations[position], start, ask)
         except ValueError as e:
             return error(str(e), 400)
+        # The prompt as it was sent, with the tempo in it, for the clips' rows.
+        return JSONResponse({"run": run, "prompt": ask.prompt})
 
     def generate_progress(request):
         progress = generator.progress(request.path_params["run"])

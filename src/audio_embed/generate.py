@@ -28,7 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import audio, renders, splice
+from . import audio, labels, renders, splice
 
 MARKER = ".audio-embed-generated"
 # The cache of clips that have not been kept, next to the index.
@@ -68,7 +68,9 @@ AVOID_STRENGTH = 3.0
 SHORTEST_KEPT_S = 0.1
 TRIM_FADE = round(0.005 * 44100)
 # How many words of the prompt go into the name of a kept clip.
-NAME_WORDS = 8
+NAME_WORDS = 4
+# The tempos the panel takes. Stable Audio 3 has no tempo input, but drums follow one named at the end of the prompt.
+TEMPOS = (40, 300)
 SETUP = "Run `audio-embed generator --sa3 FOLDER --keep-in FOLDER` once."
 # Runs Stable Audio 3's script so that it writes float, which is never cut off past full scale.
 FLOAT_RUNNER = Path(__file__).with_name("sa3_float.py")
@@ -91,6 +93,7 @@ class Ask:
     join: str = "medium"
     add: float = 30.0  # seconds of new sound, for longer
     seed: int | None = None  # the first clip's seed, the next clips' the numbers after it; None: random
+    bpm: float | None = None  # the tempo, also named in the prompt
 
 
 def ask_from(body: dict) -> Ask:
@@ -104,8 +107,9 @@ def ask_from(body: dict) -> Ask:
         strength = float(body.get("strength", 1.0))
         seconds = None if body.get("seconds") in (None, "") else float(body["seconds"])
         seed = None if body.get("seed") in (None, "") else int(body["seed"])
+        bpm = None if body.get("bpm") in (None, "") else float(body["bpm"])
     except (TypeError, ValueError):
-        raise ValueError("Count, length, prompt strength and seed must be numbers.") from None
+        raise ValueError("Count, length, prompt strength, seed and tempo must be numbers.") from None
     if seed is not None and not 0 <= seed < SEEDS:
         raise ValueError(f"A seed is a whole number from 0 to {SEEDS - 1}.")
     distance, model = body.get("distance", "medium"), body.get("model", "medium")
@@ -144,7 +148,21 @@ def ask_from(body: dict) -> Ask:
         raise ValueError(f"Between 1 and {LONGEST_ASKED_S - MIN_KEPT_S:g} seconds can be added.")
     if marker is not None and not marker > 0:
         raise ValueError("The marker must be after the start of the sample.")
-    return Ask(text("prompt"), avoid, distance, strength, count, seconds, model, make, span, marker, join, add, seed)
+    return Ask(with_tempo(text("prompt"), bpm), avoid, distance, strength, count, seconds, model, make, span, marker, join, add, seed, bpm)
+
+
+def with_tempo(prompt: str, bpm: float | None) -> str:
+    """The prompt with a tempo named at its end, the way Stable Audio 3's prompt guide writes one ("..., 120 BPM")."""
+    if bpm is None:
+        return prompt
+    if not TEMPOS[0] <= bpm <= TEMPOS[1]:
+        raise ValueError(f"A tempo is from {TEMPOS[0]} to {TEMPOS[1]} BPM.")
+    said = labels.number(f"{bpm:.1f}")
+    if named := labels.EXPLICIT_BPM.search(prompt):
+        if float(named[1] or named[2]) == float(said):
+            return prompt
+        raise ValueError("The prompt already names a tempo. Take it out of the prompt, or leave the tempo empty.")
+    return f"{prompt.rstrip('.,; ')}, {said} BPM" if prompt else f"{said} BPM"
 
 
 def passage(duration: float, matched_at: float, asked: float | None = None) -> tuple[float, float]:
@@ -277,15 +295,33 @@ def command(sa3: Path, ask: Ask, reference: Path | None, seconds: float, seed: i
 def kept_name(stem: str, prompt: str, taken: set[str], make: str = "variations") -> str:
     """A file name for a kept clip: its sample (if it had one), the start of its prompt, and the first number not in use.
 
-    A clip with no prompt is named by what was made.
+    A clip with no prompt is named by what was made. A tempo in the prompt is always in the name,
+    where `labels.py` finds it.
     """
-    said = " ".join(re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", prompt).split()[:NAME_WORDS]) or UNNAMED.get(make, "variation")
+
+    def start_of(text):
+        return " ".join(re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", text).split()[:NAME_WORDS]).rstrip(",;. ")
+
+    said = start_of(prompt)
+    tempo = labels.EXPLICIT_BPM.search(prompt)
+    if tempo and not labels.EXPLICIT_BPM.search(said):
+        rest = start_of(prompt[:tempo.start()] + prompt[tempo.end():])
+        said = ", ".join(filter(None, [rest, f"{labels.number(tempo[1] or tempo[2])} BPM"]))
+    said = said or UNNAMED.get(make, "variation")
     start = f"{stem[:120]} - {said}" if stem else said
     taken = {name.lower() for name in taken}
     n = 1
     while f"{start} {n}.wav".lower() in taken:
         n += 1
     return f"{start} {n}.wav"
+
+
+def named_after(stem: str) -> str:
+    """The sample a kept clip's name says it was made from ("" for one made from text), read back from
+    a name `kept_name` gave; any other name is given back as it is."""
+    if found := re.fullmatch(r"(.*) - .+ \d+", stem):
+        return found[1]
+    return "" if re.fullmatch(r".+ \d+", stem) else stem
 
 
 def trimmed(samples: np.ndarray, trim: tuple[float, float]) -> np.ndarray:
@@ -662,7 +698,11 @@ class Generator:
                 if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
                     raise RuntimeError(f"{folder} is in the way of a folder of that name.")
                 folder.mkdir(exist_ok=True)
-            target = folder / kept_name(story["name"], story["prompt"], {p.name for p in folder.iterdir()},
+            # A clip of a kept clip is named after the sample that one was made from, not after its whole name.
+            stem = story["name"]
+            if Path(labels.nfc(story["key"])).is_relative_to(labels.nfc(str(self.keep_root))):
+                stem = named_after(stem)
+            target = folder / kept_name(stem, story["prompt"], {p.name for p in folder.iterdir()},
                                         story.get("make", "variations"))
             # Opened so that an existing file is an error: nothing in the library is ever overwritten.
             with tagged.open("rb") as src, target.open("xb") as dst:

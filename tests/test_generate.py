@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from audio_embed import generate, splice
+from audio_embed import generate, labels, splice
 from audio_embed.generate import Ask
 
 
@@ -153,7 +153,7 @@ def test_kept_name_says_the_sample_and_the_prompt_and_is_never_taken():
     # Nothing a file name cannot hold, and no prompt so long that the name is unreadable.
     assert generate.kept_name("a", "rain / wind: heavy\\storm?", set()) == "a - rain wind heavy storm 1.wav"
     long = generate.kept_name("a", "one two three four five six seven eight nine ten eleven twelve thirteen", set())
-    assert long == "a - one two three four five six seven eight 1.wav"
+    assert long == "a - one two three four 1.wav"
 
 
 def test_description_says_where_a_clip_came_from():
@@ -1029,3 +1029,64 @@ def test_a_trim_that_keeps_nothing_is_refused(tmp_path, trim):
     with pytest.raises(ValueError, match="Mark at least"):
         gen.keep(clip["id"], trim=trim)
     assert not list(gen.keep_root.rglob("*.wav"))
+
+
+def test_a_tempo_from_the_page_is_added_to_the_end_of_the_prompt():
+    assert generate.ask_from({"prompt": "tight drums", "bpm": 120}).prompt == "tight drums, 120 BPM"
+    assert generate.ask_from({"prompt": "tight drums.", "bpm": "92.5"}).prompt == "tight drums, 92.5 BPM"
+    assert generate.ask_from({"bpm": 90}).prompt == "90 BPM"
+    assert generate.ask_from({"prompt": "drums", "bpm": ""}).prompt == "drums"
+    # A prompt that already names the same tempo is left as it is.
+    assert generate.ask_from({"prompt": "drums at 120 bpm", "bpm": 120}).prompt == "drums at 120 bpm"
+
+
+@pytest.mark.parametrize("body, says", [
+    ({"bpm": "fast"}, "must be numbers"), ({"bpm": 10}, "A tempo is"), ({"bpm": 400}, "A tempo is"),
+    ({"bpm": float("nan")}, "A tempo is"), ({"prompt": "drums, 100 BPM", "bpm": 120}, "already names a tempo"),
+])
+def test_a_tempo_from_the_page_is_checked(body, says):
+    with pytest.raises(ValueError, match=says):
+        generate.ask_from(body)
+
+
+def test_a_kept_name_keeps_the_tempo_of_a_long_prompt_so_the_file_gets_its_bpm():
+    long = "a dark heavy industrial drum loop with metallic hits and hiss, 120 BPM"
+    name = generate.kept_name("Groove", long, set())
+    assert name == "Groove - a dark heavy industrial, 120 BPM 1.wav"
+    assert ("bpm", "120") in labels.from_path(Path("/lib/Generated") / name)
+    # Within the first words it is left where it is.
+    assert generate.kept_name("", "drums at 92.5 bpm, tight", set()) == "drums at 92.5 bpm 1.wav"
+    # Cut off between its number and "BPM", it is not said twice.
+    assert generate.kept_name("", "one two three 140 BPM", set()) == "one two three, 140 BPM 1.wav"
+
+
+def test_a_tempo_is_kept_on_the_request_as_well_as_in_the_prompt():
+    ask = generate.ask_from({"prompt": "drums", "bpm": "120", "make": "loop"})
+    assert ask.bpm == 120.0 and ask.prompt == "drums, 120 BPM"
+    assert generate.ask_from({}).bpm is None
+
+
+@pytest.mark.parametrize("stem, sample", [
+    ("Piano hsequence - harmonic movement, keeping the 1", "Piano hsequence"),
+    ("Eftir fyrstu senu_2 - eftir símtalið - darker 3", "Eftir fyrstu senu_2 - eftir símtalið"),
+    ("a tight funk drum, 120 BPM 1", ""),          # made from text: there was no sample
+    ("Pad 04 - loop 12", "Pad 04"),
+    ("renamed by hand", "renamed by hand"),         # not a name this tool gave, so left as it is
+])
+def test_the_sample_a_kept_clip_was_named_after_is_read_back_from_its_name(stem, sample):
+    assert generate.named_after(stem) == sample
+
+
+def test_a_clip_of_a_kept_clip_is_named_after_the_first_sample(tmp_path):
+    gen = generator(tmp_path)
+    kept = tmp_path / "lib" / "Generated" / "Texture"
+    kept.mkdir()
+    source = kept / "Piano hsequence - harmonic movement, keeping the 1.wav"
+    write_wav(source, seconds=2.0, sr=44100, channels=2)
+    (clip,) = made(gen, source, Ask(count=1, prompt="darker and slower"))
+    assert gen.keep(clip["id"], "Texture").name == "Piano hsequence - darker and slower 1.wav"
+    # A file elsewhere keeps its whole name, whatever it looks like.
+    outside = tmp_path / "Field - rain on tin 2.wav"
+    write_wav(outside, seconds=2.0, sr=44100, channels=2)
+    (clip,) = made(gen, outside, Ask(count=1, prompt="darker"))
+    assert gen.keep(clip["id"]).name == "Field - rain on tin 2 - darker 1.wav"
