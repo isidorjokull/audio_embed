@@ -131,6 +131,11 @@ def blend(means: np.ndarray, how: str) -> tuple[np.ndarray, bool]:
     return means.T, how == "all"
 
 
+def by_typicality(means: np.ndarray) -> np.ndarray:
+    """The rows of `means` (one file each) from the closest to their average to the farthest from it."""
+    return np.argsort(-(means @ unit_mean(means)), kind="stable")
+
+
 def unit_mean(vecs: np.ndarray) -> np.ndarray:
     mean = vecs.mean(axis=0)
     return mean / np.linalg.norm(mean)

@@ -789,6 +789,13 @@ function showCollection() {
     const name = query.name;
     column.append(filterRow('Similar', ...Object.entries(BLENDS).map(([how, [label, title]]) =>
       Object.assign(chip(label, false, null, () => ask({ kind: 'blend', name, how })), { title }))));
+    // Stable Audio 3 takes one file, so the collection as a whole is stood for by the file nearest its average.
+    const typical = hits.find((hit) => hit.id === body.typical);
+    if (canGenerate && typical) {
+      const from = plain(typical.name, () => ask({ kind: 'generate', id: typical.id, name: typical.name, start: 0 }));
+      from.title = 'Open the generate panel on the file that sounds most like the collection as a whole';
+      column.append(filterRow('Generate', el('span', { className: 'gen-hint' }, 'from its most typical file,'), from));
+    }
     const list = el('ol', { className: 'hits' });
     const items = hits.map((hit, i) => row(listed(hit), i + 1, null));
     list.append(...items);

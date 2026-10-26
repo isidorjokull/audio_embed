@@ -195,6 +195,10 @@ in other collections; its tooltip names them.
 
 The collection's own files are left out of these results.
 
+With Stable Audio 3 set up (below), **Generate** there opens the generate panel on the collection's
+most typical file: the one nearest the average of its files. Stable Audio 3 takes one file, not an
+average, so this is the closest it comes to making new sounds from a collection.
+
 ## Finding duplicates
 
 **Find duplicates**, next to the file count, lists every set of identical files, the sets that

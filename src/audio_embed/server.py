@@ -584,13 +584,18 @@ def create_app(db_path: Path) -> Starlette:
         if name is None or widest is None:
             return error("No such collection.", 404)
         model, matrix = widest
-        _, where = library.vectors(matrix)
+        means, where = library.vectors(matrix)
         paths = collections.paths(name)
         positions = [where[path] for path in paths if path in where]
+        hits = listed(matrix, model, positions)
+        # The file to generate from for the collection as a whole: the one nearest its average that can be heard.
+        typical = next((hits[i]["id"] for i in search.by_typicality(means[positions]) if hits[i]["audio"] != "none"),
+                       None) if positions else None
         return JSONResponse({
-            "hits": listed(matrix, model, positions),
+            "hits": hits,
             "missing": len(paths) - len(positions),
             "folder": str(collections.folder(name)),
+            "typical": typical,
         })
 
     async def collection_change(request):

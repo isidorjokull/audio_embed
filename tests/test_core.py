@@ -1226,3 +1226,10 @@ def test_files_can_be_ranked_against_several_vectors_at_once():
     assert [h.path for h in search.rank(matrix, two, k=3, exclude={"/a", "/b"})] == ["/ab"]
     query, every = search.blend(np.stack([unit(1, 0, 0), unit(0, 1, 0)]), "typical")
     assert not every and [h.path for h in search.rank(matrix, query, k=1)] == ["/ab"]
+
+
+def test_the_files_of_a_collection_are_put_in_order_of_how_typical_of_it_they_are():
+    means = np.stack([unit(1, 0, 0), unit(1, 1, 0), unit(0, 1, 0), unit(0, 0, 1)])
+    # The one between the first and the third is nearest the average; the one off on its own axis is farthest.
+    assert search.by_typicality(means).tolist() == [1, 0, 2, 3]
+    assert search.by_typicality(means[:1]).tolist() == [0]

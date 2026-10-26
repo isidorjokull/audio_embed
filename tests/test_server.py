@@ -207,3 +207,10 @@ def test_a_run_says_the_prompt_it_was_sent_with_the_tempo_in_it(site, monkeypatc
     assert asked[0].prompt == "tight drums, 120 BPM"
     refused = site.page.post("/api/generate", json={"prompt": "drums", "bpm": 500})
     assert refused.status_code == 400 and "tempo" in refused.json()["error"]
+
+
+def test_a_collection_names_its_most_typical_file_to_generate_from(site):
+    rain = site.file_id(site.files["rain"])
+    assert site.page.get("/api/collections/Empty").json()["typical"] is None
+    site.page.post("/api/collections/Weather", json={"id": rain, "keep": True})
+    assert site.page.get("/api/collections/Weather").json()["typical"] == rain

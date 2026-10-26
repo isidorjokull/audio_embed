@@ -233,7 +233,10 @@ Ways to then *generate* from a collection, simplest first:
    per-kind LoRA adapters need (see `docs/superpowers/specs/2026-10-08-adapters-design.md`).
    "Train an adapter on this collection" is the strongest form, and the most work.
 
-**Decision needed:** which of these to build first.
+**Decided, 2026-10-26: the first.** A collection's view has "Generate from its most typical
+file", which opens the generate panel on the member nearest the collection's average
+(`search.by_typicality`), skipping one that cannot be heard. On the user's collections it picks,
+for "Taktar", `MMM_loop_01_04.wav`, and leaves `SYNC_KIT_30__120__Full.wav` as the least typical.
 
 ---
 
