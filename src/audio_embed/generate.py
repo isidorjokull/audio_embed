@@ -216,7 +216,8 @@ def plan(duration: float, matched_at: float, ask: Ask) -> Plan:
 
 
 def lay_out(make: str, samples: np.ndarray, shape: Plan) -> tuple[np.ndarray, int, int, int, int]:
-    """(what Stable Audio 3 is given, the start and end of the new stretch in it, the samples to ask for, how far a loop was turned)."""
+    """(what Stable Audio 3 is given, the start and end of the new stretch in it, the samples to ask for,
+    how far a loop was turned or how much silence was put before a longer clip's passage)."""
     if make == "part":
         n = len(samples)
         start, end, total = splice.snap(shape.part[0]), min(splice.snap(shape.part[1]), n), n
@@ -226,15 +227,20 @@ def lay_out(make: str, samples: np.ndarray, shape: Plan) -> tuple[np.ndarray, in
             # the end of the passage: no sliver of the old tail is left after the part.
             end = total = -(-n // splice.STEP) * splice.STEP
         return samples, max(0, min(start, end - splice.STEP)), end, total, 0
-    whole = splice.whole_steps(samples)
+    if make == "longer":
+        # Filled out to whole steps at its start rather than cut short at its end, which is what the new sound follows on from.
+        pad = -len(samples) % splice.STEP
+        given = np.concatenate([np.zeros((pad, samples.shape[1]), samples.dtype), samples]) if pad else samples
+        add = max(splice.STEP, splice.snap(shape.part[1] - shape.part[0]))
+        return given, len(given), len(given) + add, len(given) + add, pad
     if make == "loop":
+        whole = splice.whole_steps(samples)
         steps = len(whole) // splice.STEP
         by = steps // 2 * splice.STEP
         join = min(max(2, round(shape.join_s * splice.SR / splice.STEP)), steps // 2)
         start = len(whole) - by - join // 2 * splice.STEP
         return splice.turn(whole, by), start, start + join * splice.STEP, len(whole), by
-    add = max(splice.STEP, splice.snap(shape.part[1] - shape.part[0]))
-    return whole, len(whole), len(whole) + add, len(whole) + add, 0
+    raise ValueError(f"Nothing is laid out for {make}.")
 
 
 def finish(make: str, given: np.ndarray, made: np.ndarray, start: int, end: int, by: int) -> np.ndarray:
@@ -242,6 +248,8 @@ def finish(make: str, given: np.ndarray, made: np.ndarray, start: int, end: int,
     joined = splice.join(given, made, start, end)
     if make == "loop":
         return splice.turn_back(joined, by)
+    if make == "longer":
+        return joined[by:]
     if make == "part" and end >= len(given):
         # A part that reaches the end leaves the clip its length, and nothing says the new tail has died away there.
         return splice.fade_out(joined[: len(given)])
@@ -605,7 +613,7 @@ class Generator:
                     "clip": clip["id"], "n": clip["n"], "key": run["key"], "name": run["name"],
                     "start_s": shape.start_s, "seconds": shape.seconds, "whole": shape.whole, "length": length,
                     "make": ask.make, "parent": run["parent"],
-                    "part": [round(part[0] / splice.SR, 2), round(min(part[1], len(kept)) / splice.SR, 2)] if new else None,
+                    "part": [round((part[0] - by) / splice.SR, 2), round(min(part[1] - by, len(kept)) / splice.SR, 2)] if new else None,
                     "join": round((part[1] - part[0]) / splice.SR, 2) if ask.make == "loop" else None,
                     "add": round((part[1] - part[0]) / splice.SR, 2) if ask.make == "longer" else None,
                     "prompt": ask.prompt, "avoid": ask.avoid, "distance": ask.distance, "strength": ask.strength,

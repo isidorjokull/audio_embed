@@ -658,10 +658,15 @@ def test_a_join_never_takes_more_than_half_a_short_loop():
 def test_longer_asks_for_the_passage_and_what_follows_it():
     samples = level(8 * 44100)
     given, start, end, total, by = generate.lay_out("longer", samples, generate.Plan(0.0, 8.0, True, (8.0, 18.0), 0.0, 18.0))
-    assert len(given) == len(samples) // 4096 * 4096 and by == 0
+    # The passage is filled out to whole steps with silence before it, so not a sample before the marker is lost.
+    assert len(given) % 4096 == 0 and by == len(given) - len(samples) > 0
+    assert np.all(given[:by] == 0) and np.array_equal(given[by:], samples)
     assert start == len(given) and end == total == len(given) + splice.snap(10.0)
     out = generate.finish("longer", given, level(total, 9000), start, end, by)
-    assert len(out) == total and out[-1, 0] == 9000 and out[0, 0] == 100
+    assert len(out) == len(samples) + splice.snap(10.0) and out[-1, 0] == 9000 and out[0, 0] == 100
+    exact = level(80 * 4096)
+    given, _, _, _, by = generate.lay_out("longer", exact, generate.Plan(0.0, 7.4, True, (7.4, 17.4), 0.0, 17.4))
+    assert by == 0 and given is exact
 
 
 def test_command_for_a_part_names_the_stretch_and_not_a_distance():
@@ -725,14 +730,15 @@ def test_a_longer_clip_is_the_sample_and_then_new_sound(tmp_path):
     write_wav(source, seconds=3.0, sr=44100, channels=2)
     (clip,) = made(gen, source, Ask(count=1, make="longer", add=2.0), duration=3.0)
     out, original = splice.read(gen.clip(clip["id"])), splice.read(source)
-    kept = len(original) // 4096 * 4096
+    kept = len(original)   # all of it, up to the marker: none of its end is given up to make whole steps
     assert len(out) == kept + splice.snap(2.0)
     assert np.array_equal(out[: kept - splice.FADE], original[: kept - splice.FADE])
     assert np.all(out[kept:] == 9000)
     command = calls[0][0]
-    assert command[command.index("--seconds") + 1] == splice.clock(len(out))
+    assert command[command.index("--seconds") + 1] == splice.clock(-(-kept // 4096) * 4096 + splice.snap(2.0))
     story = story_of(gen, clip)
     assert story["make"] == "longer" and story["add"] == pytest.approx(2.0, abs=0.1)
+    assert story["part"] == [round(kept / 44100, 2), round(len(out) / 44100, 2)]
     assert clip["seconds"] == pytest.approx(len(out) / 44100)
 
 
