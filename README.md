@@ -18,7 +18,10 @@ audition by hand.
   playback starts there.
 - **Filters.** Length (presets or a slider), lossless only, tempo, key, loop or one-shot, category,
   pack, and anything else read from file names, folders and embedded tags. A sound category ("drone", "impact", "texture"...) is
-  assigned to every file automatically.
+  assigned to every file automatically. A file whose name gives no key gets one heard in its
+  audio, where the guess is sure enough; it shows as "≈ Am" on the result. **Instrument**
+  (piano, strings, organ, choir, bells) comes from the name where it says so, and otherwise
+  from what CLAP hears, only where it is fairly sure: most files have none.
 - **Votes that steer.** Thumbs up or down on results; a search can then be re-ranked toward what
   you liked and away from what you rejected. Votes on similarly worded searches count too, so a
   new wording starts from what you already taught it.

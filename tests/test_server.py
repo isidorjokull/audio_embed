@@ -214,3 +214,14 @@ def test_a_collection_names_its_most_typical_file_to_generate_from(site):
     assert site.page.get("/api/collections/Empty").json()["typical"] is None
     site.page.post("/api/collections/Weather", json={"id": rain, "keep": True})
     assert site.page.get("/api/collections/Weather").json()["typical"] == rain
+
+
+def test_files_can_be_filtered_by_the_instrument_in_their_name(site, monkeypatch):
+    monkeypatch.setattr(server, "RELOAD_EVERY_S", 0)
+    keys = write_wav(site.lib / "soft piano.wav", 262)
+    site.reindex()
+    Store(site.data / "index.db").set_labels({str(keys): {("category", "piano")}})
+    offered = {group["kind"]: group["values"] for group in site.page.get("/api/library").json()["filters"]}
+    assert {"value": "Piano", "count": 1} in offered["instrument"]
+    hits = site.page.get("/api/search?model=clap&q=anything&f=instrument:Piano").json()
+    assert [hit["name"] for hit in hits] == ["soft piano"]

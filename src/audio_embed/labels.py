@@ -91,6 +91,9 @@ BPM_RANGE = (60, 200)
 
 EXPLICIT_BPM = re.compile(r"(?<![\d.])(\d{2,3}(?:\.\d)?)\s*bpm|bpm[\s_-]*(\d{2,3}(?:\.\d)?)", re.I)
 NUMBER = re.compile(r"(?<![\d.])\d{2,3}(?:\.\d)?(?![\d.]*\d)")
+# Orchestral samples named instrument_note_length_dynamic_articulation (the Philharmonia's), where
+# "piano" is how loud the note is played: "violin_D4_1_mezzo-piano_con-sord", "triangle__long_piano_struck-singly".
+ORCHESTRAL_DYNAMIC = re.compile(r"^[a-z-]+_(?:[A-G]s?\d)?_[^_]+_((?:molto-|mezzo-)?(?:pianissimo|piano|forte|fortissimo))_", re.I)
 ONE_SHOT = re.compile(r"one[\s_-]?shots?", re.I)
 # A key needs an accidental or a mode to count ("C#", "Em", "Bbmin"): a bare
 # letter is too often a take name. A bare letter in square brackets does count.
@@ -169,7 +172,10 @@ def from_path(path: Path) -> Labels:
         out.add(("bpm", tempo))
     out |= {("key", key) for key in _keys(stem)}
 
-    for word in words(" ".join([stem, *folders])):
+    named = stem
+    if dynamic := ORCHESTRAL_DYNAMIC.match(stem):
+        named = stem[:dynamic.start(1)] + stem[dynamic.end(1):]
+    for word in words(" ".join([named, *folders])):
         if word in WORDS:
             out.add(("category", WORDS[word]))
     return out

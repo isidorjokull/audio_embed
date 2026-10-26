@@ -199,12 +199,69 @@ repeats of each read 100.0 BPM; a loop of whole steps would have been 4.92 s, 97
 **Ground truth (measured, from names and folders):** drums 12,928, bass 4,231, strings 1,844,
 synth 1,691, piano 932, vocal 766, organ 434, guitar 244, bell 181, choir 153, cello 92 files.
 
-**Not measured.** CLAP zero-shot: the audio vectors are already in the index, so only the
-text side ("the sound of a cello") needs the model. `scripts/instruments_clap.py` is written
-and dry-run (random text vectors, to check that it reads the index read-only and runs) and
-reports, per instrument, the AUC against the named files and the precision of the top 100
-and top 500. It takes a minute once CLAP may load. The sound categories in `classify.py` came
-out of the same kind of measurement.
+**Measured, 2026-10-26: CLAP zero-shot.** The audio vectors are already in the index, so only
+the text side ("the sound of a cello") needed the model (`scripts/instruments_clap.py`, run on
+a copy of the index). Per instrument, the AUC against the files named for it (how often a named
+file scores above one that is not; 0.5 is chance), and how many of the top 100 and top 500
+files by score are named for it:
+
+| | named files | AUC | top 100 | top 500 |
+|---|---|---|---|---|
+| organ | 434 | 0.97 | 72% | 51% |
+| cello | 91 | 0.96 | 10% | 5% |
+| choir | 149 | 0.95 | 15% | 8% |
+| strings | 1,844 | 0.94 | 61% | 53% |
+| bell | 181 | 0.91 | 29% | 11% |
+| piano | 1,021 | 0.85 | 19% | 24% |
+| guitar | 270 | 0.83 | 36% | 12% |
+| synth | 1,725 | 0.78 | 27% | 19% |
+| vocal | 815 | 0.76 | 8% | 9% |
+| drums | 12,961 | 0.66 | 66% | 61% |
+| bass | 4,231 | 0.61 | 31% | 27% |
+
+- **CLAP ranks organ, cello, choir, strings and bells well** (AUC 0.91 and up): a named file
+  nearly always scores above an unnamed one. Piano and guitar are fair.
+- **The top of the list is where it is weak for rare instruments.** Of the 100 files that score
+  highest for "cello", 10 are named for a cello. Names miss many instruments, so these
+  percentages are floors: the other 90 were not listened to, and some will be cellos (or violas
+  and basses, which CLAP is unlikely to tell apart).
+- **Bass and drums are near chance by AUC**, but for different reasons: "bass" in a name is
+  as often a bass drum, a sub or a bass synth as a bass line, and "drums" covers most of the
+  library, so a high score in it is common. Their top lists are still mostly right (two thirds
+  of the top 100 for drums).
+- **Vocals are weak** (AUC 0.76, 8% of the top 100): the library's vocal files are mostly
+  chops and processed voices.
+
+**Built, 2026-10-26: an Instrument filter** for piano, strings (cello included), organ, choir and
+bells. A file gets an instrument when its name says so, or when CLAP's score passes a threshold
+set per instrument (`scripts/instruments_threshold.py`). Two scores were compared: CLAP's own,
+and that score less the file's best score among the non-instrument sound categories. The second
+was better for piano, strings, choir and bells, the first for organ. A tambourine, shaker or
+cowbell description was added to the non-instruments, since bells otherwise took in mostly
+tambourines. Thresholds were chosen by reading the names of a random dozen of the unnamed files
+each lets in, from the lower half of the scores, where mistakes would be:
+
+| | heard by CLAP | named | in the filter | at the threshold |
+|---|---|---|---|---|
+| Strings | 621 | 1,922 | 2,043 | Fauré, The Tempest, orchestral MIDI-clip previews; some brass |
+| Piano | 374 | 493 | 742 | Steinway samples, piano bounces; a few pads and organ chords |
+| Organ | 100 | 434 | 462 | the top hundred only: below it, drones and brass |
+| Choir | 169 | 149 | 268 | choir parts (T1, T2, B1, B2), "Kór" textures; some crowd singing |
+| Bells | 58 | 181 | 200 | bells, a doorbell, a metal rod; a few organ and brass hits |
+
+Of the 1,021 files whose names said "piano", 528 were orchestral samples named in the
+Philharmonia's way, `violin_D4_1_mezzo-piano_con-sord`, where "piano" is how loud the note is
+played (440 violin, 72 mandolin, and percussion). `labels.py` now leaves such a dynamic out, which
+takes effect with `audio-embed labels`; the piano figures above are with it. With the corrected
+names, CLAP's piano AUC is 0.84 and 41% of its top 100 are named for a piano (19% before).
+
+Guitar, synth, vocal, bass and drums were left out: their best-scoring files are too often
+something else, and Drums, Voice and Synth are sound categories already.
+
+The earlier verdict stands: an instrument sort or filter from CLAP is good for orchestral and keyboard
+instruments, fair for guitar and synth, and poor for bass, drums and vocals. Listening to the
+top 20 of a few instruments would show how much the names undercount. A tagger trained on
+AudioSet's instrument classes (below) is the next step only if that falls short.
 
 If CLAP is weak on some instruments, the alternative is a tagger trained on AudioSet's
 instrument classes (PANNs, EfficientAT, BEATs). That is a new model to index the whole library

@@ -1233,3 +1233,44 @@ def test_the_files_of_a_collection_are_put_in_order_of_how_typical_of_it_they_ar
     # The one between the first and the third is nearest the average; the one off on its own axis is farthest.
     assert search.by_typicality(means).tolist() == [1, 0, 2, 3]
     assert search.by_typicality(means[:1]).tolist() == [0]
+
+
+def test_instruments_are_heard_by_their_own_measure_and_read_from_names(monkeypatch):
+    from audio_embed import classify
+
+    monkeypatch.setattr(classify, "INSTRUMENTS", [
+        ("Piano", {"piano"}, ["piano"], 0.2, True),     # scored against the best thing that is not an instrument
+        ("Organ", {"organ"}, ["organ"], 0.8, False),    # scored on its own
+    ])
+    piano, organ = unit(1, 0, 0), unit(0, 1, 0)
+    others = np.stack([unit(0, 0, 1)])
+    files = np.stack([
+        unit(1, 0, 0),        # a piano, and nothing else
+        unit(1, 0, 0.9),      # close to the piano, but closer still to something that is not an instrument
+        unit(0.1, 1, 0),      # an organ
+        unit(0, 0, 1),        # neither
+    ])
+    heard = classify.heard_instruments(files, np.stack([piano, organ]), others)
+    assert heard == [["Piano"], [], ["Organ"], []]
+    assert classify.named_instruments(["drums", "piano"]) == ["Piano"]
+    assert classify.named_instruments(["kick"]) == []
+
+
+def test_cello_in_a_name_counts_as_strings():
+    from audio_embed import classify
+
+    assert classify.named_instruments(["cello"]) == ["Strings"]
+
+
+@pytest.mark.parametrize("name, piano", [
+    ("Orchestra/violin/violin_D4_1_mezzo-piano_con-sord.mp3", False),   # how loud, not what plays
+    ("Orchestra/mandolin/mandolin_A3_very-long_piano_normal.mp3", False),
+    ("Orchestra/triangle/triangle__long_piano_struck-singly.mp3", False),
+    ("Drums/FKI_one_shots/FKI_cheesy_trap_piano_1_C.wav", True),
+    ("Keys/Acoustic_Piano_Reg10.aif", True),
+])
+def test_piano_as_a_dynamic_in_an_orchestral_sample_name_is_not_the_instrument(name, piano):
+    from pathlib import Path
+    from audio_embed import labels
+
+    assert (("category", "piano") in labels.from_path(Path("/lib") / name)) == piano

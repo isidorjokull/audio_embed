@@ -77,6 +77,7 @@ class Library:
         self._loaded_at = 0.0
         self.categories = classify.load_categories(db_path.parent / "categories.json")
         self._category_vectors = None
+        self._instrument_vectors = None  # (instruments, what is not an instrument), from classify.py
         self._facets = {}  # id(matrix) -> (matrix, estimates read, sound category per file, filter index, estimated key per file)
         self._vectors = {}  # id(matrix) -> (matrix, one vector per file, path -> position)
         self._roots = {}  # id(matrix) -> (matrix, the folder all its files share)
@@ -185,19 +186,24 @@ class Library:
         if cached is not None and cached[0] is matrix and cached[1] is estimated:
             return cached
         clap = self.matrices().get(classify.MODEL)
-        sound_of = {}
+        sound_of, heard_in = {}, {}
         if clap is not None:
             if self._category_vectors is None:
                 embedder = self.embedder(classify.MODEL)
                 with self._model_lock:
                     self._category_vectors = embedder.embed_text([d for _, d in self.categories])
-            best = classify.assign(search.file_means(clap), self._category_vectors)
+                    self._instrument_vectors = classify.instrument_vectors(embedder.embed_text)
+            clap_means = search.file_means(clap)
+            best = classify.assign(clap_means, self._category_vectors)
             sound_of = {path: self.categories[b][0] for path, b in zip(clap.paths, best)}
+            heard_in = dict(zip(clap.paths, classify.heard_instruments(clap_means, *self._instrument_vectors)))
         sounds = [sound_of.get(path) for path in matrix.paths]
         extra = getattr(matrix, "labels", None) or [{}] * len(matrix.paths)
-        per_file = [
-            {**labels, **({"sound": [sound]} if sound else {})} for sound, labels in zip(sounds, extra)
-        ]
+        per_file = []
+        for path, sound, labels in zip(matrix.paths, sounds, extra):
+            # An instrument a name gives counts whatever CLAP hears.
+            played = sorted(set(heard_in.get(path, [])) | set(classify.named_instruments(labels.get("category", []))))
+            per_file.append({**labels, **({"sound": [sound]} if sound else {}), **({"instrument": played} if played else {})})
         guessed = []
         for path, labels in zip(matrix.paths, per_file):
             if "bpm" in labels:
