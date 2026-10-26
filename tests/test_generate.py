@@ -1072,6 +1072,47 @@ def test_a_tempo_is_kept_on_the_request_as_well_as_in_the_prompt():
     assert generate.ask_from({}).bpm is None
 
 
+@pytest.mark.parametrize("seconds, bpm, bars", [(10.0, 120, 4), (8.0, 120, 4), (7.9, 120, 2), (2.0, 120, 1), (1.9, 120, 0), (60.0, 90, 16)])
+def test_a_loop_at_a_tempo_is_a_power_of_two_bars_that_fits_the_passage(seconds, bpm, bars):
+    assert generate.loop_bars(seconds, bpm) == bars
+
+
+def test_a_loop_at_a_tempo_is_planned_as_whole_bars():
+    shape = generate.plan(10.0, 0.0, Ask(make="loop", bpm=120.0))
+    assert (shape.start_s, shape.seconds, shape.bars, shape.out_s, shape.whole) == (0.0, 8.0, 4, 8.0, False)
+    assert generate.plan(10.0, 0.0, Ask(make="loop")).bars == 0
+    with pytest.raises(ValueError, match="a bar at 60 BPM is 4 seconds"):
+        generate.plan(3.0, 0.0, Ask(make="loop", bpm=60.0))
+    with pytest.raises(ValueError, match="at least 2 seconds"):
+        generate.plan(10.0, 0.0, Ask(make="loop", bpm=200.0, seconds=1.5))
+
+
+def test_a_loop_of_whole_bars_is_exactly_as_long_and_its_join_is_on_steps():
+    n = round(8.0 * 44100)                                   # four bars at 120 BPM: not a whole number of steps
+    samples = np.repeat(np.arange(n + 3000, dtype="<i4")[:, None] % 30000, 2, axis=1).astype("<i2")
+    given, start, end, total, by = generate.lay_out("loop", samples, generate.Plan(0.0, 8.0, False, None, 2.0, 8.0, 4))
+    assert len(given) == n and total == -(-n // 4096) * 4096
+    seam = n - by
+    assert seam % 4096 == 0 and start % 4096 == 0 and end % 4096 == 0 and start < seam < end <= n
+    assert given[seam].tolist() == samples[0].tolist() and given[seam - 1].tolist() == samples[n - 1].tolist()
+    out = generate.finish("loop", given, level(total, 9000), start, end, by)
+    assert len(out) == n
+    assert np.array_equal(out[by - 4096: by + 4096], samples[by - 4096: by + 4096])
+
+
+def test_a_loop_at_a_tempo_comes_out_exactly_its_bars_long(tmp_path):
+    calls = []
+    gen = generator(tmp_path, run=stand_in(calls))
+    source = tmp_path / "groove.wav"
+    write_wav(source, seconds=5.0, sr=44100, channels=2)
+    (clip,) = made(gen, source, Ask(count=1, make="loop", bpm=120.0, prompt="groove, 120 BPM"), duration=5.0)
+    assert clip["state"] == "done"
+    assert len(splice.read(gen.clip(clip["id"]))) == 4 * 44100        # two bars at 120 BPM, to the sample
+    story = story_of(gen, clip)
+    assert story["bars"] == 2 and story["length"] == 4.0
+    assert "Made to loop: 2 bars at 120 BPM" in generate.describe(story)
+
+
 @pytest.mark.parametrize("stem, sample", [
     ("Piano hsequence - harmonic movement, keeping the 1", "Piano hsequence"),
     ("Eftir fyrstu senu_2 - eftir símtalið - darker 3", "Eftir fyrstu senu_2 - eftir símtalið"),

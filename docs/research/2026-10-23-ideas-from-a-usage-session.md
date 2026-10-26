@@ -170,6 +170,12 @@ grid within a few bars. Two ways round it:
 2. Time-stretch the finished clip to the exact tempo. This Mac's ffmpeg has `atempo` but not
    the better `rubberband` filter (measured). A 2% stretch is hard to hear on most material.
 
+**Built, 2026-10-26: the first.** A Loop with a tempo is cut to the most whole bars of 4/4, in
+powers of two, that fit the passage, and comes out exactly that long: the passage is sent padded
+to steps, and the seam and the join are on steps inside it. With the real model, three 2-bar
+loops of `SD_DrumLoop_Groove_100.wav` at 100 BPM were 211,680 samples each (4.8000 s), and four
+repeats of each read 100.0 BPM; a loop of whole steps would have been 4.92 s, 97.6 BPM.
+
 ---
 
 ## Reusing a seed

@@ -93,7 +93,7 @@ class Ask:
     join: str = "medium"
     add: float = 30.0  # seconds of new sound, for longer
     seed: int | None = None  # the first clip's seed, the next clips' the numbers after it; None: random
-    bpm: float | None = None  # the tempo, also named in the prompt
+    bpm: float | None = None  # the tempo, also named in the prompt; a loop is then cut to whole bars
 
 
 def ask_from(body: dict) -> Ask:
@@ -187,6 +187,18 @@ class Plan:
     part: tuple[float, float] | None = None  # the new stretch, in seconds from the start of the passage
     join_s: float = 0.0  # a loop's join
     out_s: float = 0.0  # how long the clip will be
+    bars: int = 0  # how many bars a loop at a tempo is; 0: a loop of whole steps
+
+
+def loop_bars(seconds: float, bpm: float) -> int:
+    """The most bars of 4/4 at `bpm`, counted in powers of two (1, 2, 4, 8, ...), that fit in `seconds`; 0 when not one does."""
+    bar = 240 / bpm
+    if bar > seconds + 1e-6:
+        return 0
+    bars = 1
+    while bars * 2 * bar <= seconds + 1e-6:
+        bars *= 2
+    return bars
 
 
 def plan(duration: float, matched_at: float, ask: Ask) -> Plan:
@@ -209,9 +221,18 @@ def plan(duration: float, matched_at: float, ask: Ask) -> Plan:
     start, seconds = passage(duration, matched_at, ask.seconds)
     whole = seconds >= duration - 0.05
     if ask.make == "loop":
+        bars = 0
+        if ask.bpm:
+            # Cut to whole bars at the tempo, from where the passage starts, so the loop keeps time with a grid.
+            bars = loop_bars(seconds, ask.bpm)
+            if not bars:
+                raise ValueError(f"A loop needs a whole bar, and a bar at {ask.bpm:g} BPM is {240 / ask.bpm:.3g} seconds: "
+                                 "more than the passage.")
+            seconds = bars * 240 / ask.bpm
+            whole = seconds >= duration - 0.05
         if seconds < MIN_LOOP_S:
             raise ValueError(f"A loop needs at least {MIN_LOOP_S:g} seconds of sound.")
-        return Plan(start, seconds, whole, None, min(JOINS[ask.join], seconds / 2), seconds)
+        return Plan(start, seconds, whole, None, min(JOINS[ask.join], seconds / 2), seconds, bars)
     return Plan(start, seconds, whole, None, 0.0, seconds)
 
 
@@ -234,12 +255,22 @@ def lay_out(make: str, samples: np.ndarray, shape: Plan) -> tuple[np.ndarray, in
         add = max(splice.STEP, splice.snap(shape.part[1] - shape.part[0]))
         return given, len(given), len(given) + add, len(given) + add, pad
     if make == "loop":
-        whole = splice.whole_steps(samples)
+        if shape.bars:
+            # Exactly its bars long, to the sample. Stable Audio 3 pads it to whole steps with silence after the end,
+            # which lies outside the join and is not taken back.
+            n = round(shape.seconds * splice.SR)
+            whole = samples[:n]
+            if len(whole) < n:
+                whole = np.concatenate([whole, np.zeros((n - len(whole), samples.shape[1]), samples.dtype)])
+        else:
+            whole = splice.whole_steps(samples)
         steps = len(whole) // splice.STEP
-        by = steps // 2 * splice.STEP
+        # Turned so that the old end meets the old start at a step in the middle: the join is made on steps around it.
+        seam = (steps - steps // 2) * splice.STEP
+        by = len(whole) - seam
         join = min(max(2, round(shape.join_s * splice.SR / splice.STEP)), steps // 2)
-        start = len(whole) - by - join // 2 * splice.STEP
-        return splice.turn(whole, by), start, start + join * splice.STEP, len(whole), by
+        start = seam - join // 2 * splice.STEP
+        return splice.turn(whole, by), start, start + join * splice.STEP, -(-len(whole) // splice.STEP) * splice.STEP, by
     raise ValueError(f"Nothing is laid out for {make}.")
 
 
@@ -376,6 +407,8 @@ def describe(made: dict) -> str:
     from_text = made.get("key") == FROM_TEXT
     if make == "part":
         step = f"{tenths(part[0])} to {tenths(part[1])} regenerated."
+    elif make == "loop" and made.get("bars"):
+        step = f"made to loop: {made['bars']} bar{'s' if made['bars'] > 1 else ''} at {made['bpm']:g} BPM ({about(made['join'])} join)."
     elif make == "loop":
         step = f"made to loop ({about(made['join'])} join)."
     elif make == "longer":
@@ -615,6 +648,7 @@ class Generator:
                     "make": ask.make, "parent": run["parent"],
                     "part": [round((part[0] - by) / splice.SR, 2), round(min(part[1] - by, len(kept)) / splice.SR, 2)] if new else None,
                     "join": round((part[1] - part[0]) / splice.SR, 2) if ask.make == "loop" else None,
+                    "bars": shape.bars or None, "bpm": ask.bpm if shape.bars else None,
                     "add": round((part[1] - part[0]) / splice.SR, 2) if ask.make == "longer" else None,
                     "prompt": ask.prompt, "avoid": ask.avoid, "distance": ask.distance, "strength": ask.strength,
                     "model": ask.model, "seed": seed, "made": time.time(), "kept": None,

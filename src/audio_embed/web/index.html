@@ -1057,6 +1057,17 @@ const ADDS = [[10, '10 s'], [30, '30 s'], [60, '1 min'], [100, '100 s']];
 const MADE = { part: 'Redone', loop: 'Loop', longer: 'Longer' };
 const SAMPLE_LONGEST = 60;   // a clip is as long as its sample up to this, unless a length is picked
 
+// The tempo in the panel, when it is one the server takes.
+const genTempo = () => (gen.bpm && Number(gen.bpm) >= 40 && Number(gen.bpm) <= 300 ? Number(gen.bpm) : null);
+// As generate.loop_bars: the most bars of 4/4, counted 1, 2, 4, 8 ..., that fit in a passage; 0 when not one does.
+function loopBars(seconds, bpm) {
+  const bar = 240 / bpm;
+  if (bar > seconds + 1e-6) return 0;
+  let bars = 1;
+  while (bars * 2 * bar <= seconds + 1e-6) bars *= 2;
+  return bars;
+}
+
 // The passage of the sample a run is made from, [start, seconds], chosen as the server chooses it:
 // around a part, back from the marker for Longer, and otherwise all of it or a stretch from `at`.
 function genPassage(duration, at, longest) {
@@ -1071,7 +1082,10 @@ function genPassage(duration, at, longest) {
     return [marker - seconds, seconds];
   }
   const seconds = Math.min(duration, gen.seconds || SAMPLE_LONGEST);
-  return seconds >= duration ? [0, duration] : [Math.max(0, Math.min(at, duration - seconds)), seconds];
+  const start = seconds >= duration ? 0 : Math.max(0, Math.min(at, duration - seconds));
+  // A loop at a tempo is cut to whole bars from where its passage starts.
+  const bars = gen.make === 'loop' && genTempo() ? loopBars(seconds, genTempo()) : 0;
+  return [start, bars ? bars * 240 / genTempo() : seconds];
 }
 
 // One choice of a few. A pick is shown in place, so the panel is never rebuilt while a prompt is being typed.
@@ -1377,6 +1391,11 @@ function showGenerate() {
       hint.textContent = {
         part: 'Drag on the waveform above to mark the part to redo, and its edges to change it.',
         longer: 'New sound follows on from the highlighted stretch. Click the waveform above to end it earlier, before a fade. A prompt that names the sound keeps it closer; without one a long addition wanders.',
+        loop: noSample || !genTempo() ? '' : (() => {
+          const bars = loopBars(Math.min(base.duration, gen.seconds || SAMPLE_LONGEST), genTempo());
+          return bars ? `The loop is ${bars} bar${bars > 1 ? 's' : ''} of 4/4 at ${genTempo()} BPM, ${length(bars * 240 / genTempo())}, from the start of the highlighted stretch. Drag its start onto a downbeat.`
+            : `A bar at ${genTempo()} BPM is longer than the passage, so it cannot loop at that tempo.`;
+        })(),
       }[gen.make] || (stretch ? 'Drag the highlighted stretch on the waveform above to choose the passage the clips are made from, or drag its edges to make it shorter or longer.'
         : !noSample && base.duration > (gen.make === 'loop' ? 2 : 1) ? 'Drag either end of the waveform above to make the clips from only part of the sample.' : '');
       showSample();
