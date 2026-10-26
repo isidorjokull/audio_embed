@@ -30,5 +30,11 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "playwright>=1.64.1",
     "pytest>=9.1.1",
 ]
+
+[tool.pytest.ini_options]
+# The page tests drive the page in headless Chrome and take a while: run them with `pytest -m page`.
+markers = ["page: drives the page in a browser (run with -m page)"]
+addopts = "-m 'not page'"
