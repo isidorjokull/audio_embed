@@ -942,7 +942,9 @@ def test_a_stopped_run_keeps_the_clip_that_was_finished_and_starts_no_more(tmp_p
 def test_stopping_ends_the_stable_audio_3_that_is_running(tmp_path):
     sa3 = checkout(tmp_path)
     python = sa3 / ".venv/bin/python"
-    python.write_text("#!/bin/sh\nsleep 30\n")
+    # `exec`, so that the stand-in is one program as the real one is: a stop ends the program it started and
+    # then waits for its output to close, which a child left running behind a shell would hold open.
+    python.write_text("#!/bin/sh\nexec sleep 30\n")
     python.chmod(0o755)
     gen = generator(tmp_path, sa3=sa3, run=None)
     run = gen.start_from_text(Ask(prompt="a hum", count=2))
