@@ -52,7 +52,7 @@ def site(tmp_path, monkeypatch):
         index_folder(Store(data / "index.db"), embedder, lib)
 
     reindex()
-    page = TestClient(server.create_app(data / "index.db"))
+    page = TestClient(server.create_app(data / "index.db"), base_url="http://127.0.0.1")
 
     def file_id(path):
         return Store(data / "index.db").db.execute("SELECT id FROM files WHERE path = ?", (str(path),)).fetchone()[0]
@@ -89,7 +89,7 @@ def copies(site, monkeypatch):
     write_wav(lib / "a/snare.wav", 200, seconds=1.5)
     shutil.copy(lib / "a/snare.wav", lib / "b/snare.wav")
     site.reindex()
-    site.page = TestClient(server.create_app(site.data / "index.db"))  # one that has read the index with the copies in it
+    site.page = TestClient(server.create_app(site.data / "index.db"), base_url="http://127.0.0.1")  # one that has read the index with the copies in it
     binned = []
 
     def trash(paths):
@@ -225,3 +225,34 @@ def test_files_can_be_filtered_by_the_instrument_in_their_name(site, monkeypatch
     assert {"value": "Piano", "count": 1} in offered["instrument"]
     hits = site.page.get("/api/search?model=clap&q=anything&f=instrument:Piano").json()
     assert [hit["name"] for hit in hits] == ["soft piano"]
+
+
+def test_a_request_sent_under_another_host_name_is_refused(site):
+    assert site.page.get("/api/library", headers={"Host": "evil.example"}).status_code == 400
+
+
+@pytest.mark.parametrize("origin", ["http://evil.example", "null", "http://localhost:3000", "https://127.0.0.1"])
+def test_another_site_cannot_change_anything(site, origin):
+    answer = site.page.post("/api/moods", content='{"name": "planted", "description": "x"}',
+                            headers={"Origin": origin, "Content-Type": "text/plain"})
+    assert answer.status_code == 403
+    assert all(m["name"] != "planted" for m in site.page.get("/api/moods").json())
+
+
+def test_the_page_itself_and_a_script_on_this_mac_may_post(site):
+    own = site.page.post("/api/moods", json={"name": "a", "description": "b"}, headers={"Origin": "http://127.0.0.1"})
+    script = site.page.post("/api/moods", json={"name": "c", "description": "d"})
+    assert own.status_code == script.status_code == 200
+
+
+def test_the_page_may_be_opened_as_localhost(site):
+    named = {"Host": "localhost:8765", "Origin": "http://localhost:8765"}
+    assert site.page.get("/api/library", headers={"Host": "localhost:8765"}).status_code == 200
+    assert site.page.post("/api/moods", json={"name": "e", "description": "f"}, headers=named).status_code == 200
+
+
+def test_foreign_reads_an_origin_against_the_host_it_was_sent_to():
+    assert not server.foreign(None, "127.0.0.1:8765")
+    assert not server.foreign("http://127.0.0.1:8765", "127.0.0.1:8765")
+    assert server.foreign("http://127.0.0.1:9999", "127.0.0.1:8765")
+    assert server.foreign("null", "127.0.0.1:8765")

@@ -325,7 +325,7 @@ def test_the_page_keeps_a_clip_under_its_sample_s_kind_of_sound_and_indexes_it_t
         time.sleep(0.01)
     (worded,) = gen.clips_from(generate.FROM_TEXT)
 
-    page = TestClient(server.create_app(data / "index.db"))
+    page = TestClient(server.create_app(data / "index.db"), base_url="http://127.0.0.1")
     kept = page.post(f"/api/generated/{clip['id']}/keep").json()
     assert (kept["kept"], kept["folder"]) == ("gale - colder 1.wav", str(gen.keep_root / "Wind and weather"))
     assert kept["not_indexed"] is None and kept["hit"]["name"] == "gale - colder 1"

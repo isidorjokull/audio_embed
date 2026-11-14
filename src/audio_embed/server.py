@@ -1,6 +1,8 @@
 """The local browser interface: a small server that keeps the models loaded.
 
-Bound to 127.0.0.1 only. Audio is served by file id, so only indexed files are
+Bound to 127.0.0.1 only, and it answers only its own page: a request under any
+other host name is refused, and so is a change (anything but a read) that
+another site sent, told by its Origin header. Audio is served by file id, so only indexed files are
 reachable; a generated clip is served by its clip id, from the clip cache only.
 A file whose original has gone online-only is played from its render when the
 render drive is connected. The library is never written to, with one exception:
@@ -18,6 +20,9 @@ from pathlib import Path
 import numpy as np
 
 from starlette.applications import Starlette
+from starlette.datastructures import Headers
+from starlette.middleware import Middleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 
@@ -400,6 +405,32 @@ def counted_votes(feedback: Feedback, asked: dict, vector, vector_of, floor: flo
 
 def error(message: str, status: int) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status)
+
+
+# The only names the page is opened under (any port). A request under another name is
+# refused, which stops a foreign site from reaching this server by pointing its own name at 127.0.0.1.
+LOCAL_HOSTS = ("127.0.0.1", "localhost")
+
+
+def foreign(origin: str | None, host: str) -> bool:
+    """Whether a request came from another site: it names an origin that is not the host it was sent to."""
+    return origin is not None and origin != f"http://{host}"
+
+
+class OwnPageOnly:
+    """Refuses a change (anything but a read) that another site sent. Browsers always send an Origin
+    on a cross-site post; a script on this Mac sends none and is let through."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] not in ("GET", "HEAD"):
+            headers = Headers(scope=scope)
+            if foreign(headers.get("origin"), headers.get("host", "")):
+                answer = error("This page can only be used from the address it was opened at.", 403)
+                return await answer(scope, receive, send)
+        await self.app(scope, receive, send)
 
 
 def create_app(db_path: Path) -> Starlette:
@@ -997,7 +1028,10 @@ def create_app(db_path: Path) -> Starlette:
 
     threading.Thread(target=warm_up, daemon=True).start()
 
-    return Starlette(routes=[
+    return Starlette(middleware=[
+        Middleware(TrustedHostMiddleware, allowed_hosts=list(LOCAL_HOSTS)),
+        Middleware(OwnPageOnly),
+    ], routes=[
         Route("/", page),
         Route("/api/library", library_info),
         Route("/api/search", text_search),
