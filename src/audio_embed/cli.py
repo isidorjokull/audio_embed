@@ -425,6 +425,13 @@ def cmd_serve(args, store: Store) -> None:
     uvicorn.run(create_app(args.db), host="127.0.0.1", port=args.port, log_level="warning")
 
 
+def open_index(db: Path, create: bool) -> Store:
+    """Open the index; only a command that sets up may make one that does not exist yet."""
+    if not create and not db.is_file():
+        sys.exit(f"No index at {db}. Run this from the project folder, or give the index with --db PATH.")
+    return Store(db)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="audio-embed", description=__doc__)
     parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="index file (default: %(default)s)")
@@ -488,4 +495,4 @@ def main() -> None:
     p.add_argument("--no-open", action="store_true", help="do not open the browser")
 
     args = parser.parse_args()
-    args.fn(args, Store(args.db))
+    args.fn(args, open_index(args.db, create=args.fn in (cmd_index, cmd_generator)))

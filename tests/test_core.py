@@ -1274,3 +1274,16 @@ def test_piano_as_a_dynamic_in_an_orchestral_sample_name_is_not_the_instrument(n
     from audio_embed import labels
 
     assert (("category", "piano") in labels.from_path(Path("/lib") / name)) == piano
+
+
+def test_only_a_command_that_sets_up_makes_a_new_index(tmp_path):
+    from audio_embed import cli
+
+    db = tmp_path / "data" / "index.db"
+    with pytest.raises(SystemExit) as stopped:
+        cli.open_index(db, create=False)
+    assert "No index at" in str(stopped.value) and str(db) in str(stopped.value)
+    assert not db.parent.exists()
+    cli.open_index(db, create=True)
+    assert db.is_file()
+    cli.open_index(db, create=False)  # there now, so it opens
