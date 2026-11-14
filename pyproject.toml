@@ -39,3 +39,5 @@ dev = [
 # The page tests drive the page in headless Chrome and take a while: run them with `pytest -m page`.
 markers = ["page: drives the page in a browser (run with -m page)"]
 addopts = "-m 'not page'"
+# An exception in a background thread fails the run instead of scrolling past as a warning.
+filterwarnings = ["error::pytest.PytestUnhandledThreadExceptionWarning"]

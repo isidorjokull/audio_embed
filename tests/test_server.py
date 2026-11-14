@@ -384,3 +384,13 @@ def test_a_collection_is_revealed_only_once_it_has_a_folder(site, monkeypatch):
     site.page.post("/api/collections/Picks", json={"id": rain, "keep": True})
     assert site.page.post("/api/collections/Picks/reveal").status_code == 200
     assert ran == [["open", str(site.data / "collections" / "Picks")]]
+
+
+def test_a_library_keeps_the_loader_it_was_made_with(site, monkeypatch):
+    library = server.Library(site.data / "index.db")  # made while the test's stand-in is in place
+
+    def real(name):
+        raise AssertionError("the real loader was asked for")
+
+    monkeypatch.setattr(server, "load_embedder", real)  # what a thread still running after a test has ended would find
+    assert library.embedder("clap").name == "clap"

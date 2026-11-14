@@ -70,6 +70,8 @@ BROWSER_PLAYABLE = {
 class Library:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
+        # The loader as it is when the library is made, so that a thread still warming up after a test has ended keeps that test's stand-in and never reaches the real one.
+        self._load = load_embedder
         self.cache = db_path.parent / "previews"
         self.cache.mkdir(parents=True, exist_ok=True)
         self.outlines = Outlines(beside(db_path))
@@ -196,8 +198,9 @@ class Library:
             if self._category_vectors is None:
                 embedder = self.embedder(classify.MODEL)
                 with self._model_lock:
-                    self._category_vectors = embedder.embed_text([d for _, d in self.categories])
+                    # The instrument vectors first: the test above reads the category vectors without the lock.
                     self._instrument_vectors = classify.instrument_vectors(embedder.embed_text)
+                    self._category_vectors = embedder.embed_text([d for _, d in self.categories])
             clap_means = search.file_means(clap)
             best = classify.assign(clap_means, self._category_vectors)
             sound_of = {path: self.categories[b][0] for path, b in zip(clap.paths, best)}
@@ -247,7 +250,7 @@ class Library:
     def embedder(self, name: str):
         with self._model_lock:
             if name not in self._embedders:
-                self._embedders[name] = load_embedder(name)
+                self._embedders[name] = self._load(name)
             return self._embedders[name]
 
     def text_vector(self, model: str, text: str):
