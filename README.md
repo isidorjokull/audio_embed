@@ -340,10 +340,15 @@ The prompts you have typed for generating are remembered by your browser, not in
 ## Development
 
 ```bash
-uv run pytest -q
+uv run pytest -q            # the tests: fast, and they load no models
+uv run pytest -q -m page    # the page in headless Chrome (needs Google Chrome)
+git config core.hooksPath hooks   # once per clone
 ```
 
-The tests are fast and load no models. The code is in `src/audio_embed/`, one concern per
+The first set of tests is fast and loads no models; the second drives the page and is left out of
+the first on purpose. The last line makes git run both before every commit (the page tests only
+when the page, the server or the generator has changed), so a commit that breaks a test is
+refused. The code is in `src/audio_embed/`, one concern per
 module, with the whole page in `web/index.html`.
 
 ## Licence

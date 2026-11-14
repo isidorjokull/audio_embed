@@ -1,0 +1,8 @@
+#!/bin/sh
+# Run by git before every commit, once `git config core.hooksPath hooks` has been set (see the README).
+# The fast tests always; the page in headless Chrome as well when the page or what serves it has changed.
+set -e
+uv run pytest -q
+if git diff --cached --name-only | grep -qE '^src/audio_embed/(web/|server\.py|generate\.py)'; then
+    uv run pytest -q -m page
+fi
