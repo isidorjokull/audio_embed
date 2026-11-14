@@ -9,7 +9,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from audio_embed import server
-from audio_embed.cli import index_folder
+from audio_embed.indexing import index_folder
 from audio_embed.store import Store
 
 

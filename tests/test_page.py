@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from audio_embed import duplicates, generate, server
-from audio_embed.cli import index_folder
+from audio_embed.indexing import index_folder
 from audio_embed.store import Store
 
 sync_api = pytest.importorskip("playwright.sync_api")

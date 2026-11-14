@@ -17,7 +17,7 @@ import sys
 import numpy as np
 
 from audio_embed import search
-from audio_embed.cli import load_embedder
+from audio_embed.indexing import load_embedder
 from audio_embed.store import Store
 
 # Instrument -> (the category word the names give it, the descriptions CLAP is asked about; their mean is used).

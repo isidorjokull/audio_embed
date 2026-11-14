@@ -27,7 +27,7 @@ from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 
 from . import audio, classify, duplicates, facets, generate, keys, labels, models, renders, search
-from .cli import LOCATIONS, common_root, embed_file, index_folder, load_embedder, render_files
+from .indexing import LOCATIONS, common_root, embed_file, index_folder, load_embedder, render_files
 from .feedback import Feedback
 from .hidden import Hidden
 from .outlines import Outlines, beside

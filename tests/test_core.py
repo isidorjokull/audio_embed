@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from audio_embed import audio, search
-from audio_embed.cli import index_folder
+from audio_embed.indexing import index_folder
 from audio_embed.store import Store
 
 SR = 1000
@@ -847,7 +847,7 @@ def test_render_plays_once_the_original_is_online_only_and_not_without_the_drive
 
 
 def test_render_files_makes_what_is_missing_and_drops_stale_rows_without_the_drive(tmp_path, capsys):
-    from audio_embed.cli import render_files
+    from audio_embed.indexing import render_files
 
     calls = []
     library = render_drive(tmp_path, calls)

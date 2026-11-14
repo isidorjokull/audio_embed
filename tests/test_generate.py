@@ -416,7 +416,7 @@ class FakeEmbedder:
 
 
 def test_taking_in_the_kept_folder_makes_a_new_clip_searchable_at_once(tmp_path):
-    from audio_embed.cli import index_folder
+    from audio_embed.indexing import index_folder
     from audio_embed.server import Library
     from audio_embed.store import Store
 

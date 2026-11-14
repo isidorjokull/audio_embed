@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from audio_embed import classify, search
-from audio_embed.cli import load_embedder
+from audio_embed.indexing import load_embedder
 
 sys.path.insert(0, str(Path(__file__).parent))
 from instruments_clap import INSTRUMENTS, auc, read_only  # noqa: E402

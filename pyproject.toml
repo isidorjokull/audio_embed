@@ -17,6 +17,7 @@ dependencies = [
     "starlette>=1.7.0",
     "torch>=2.14",
     "torchvision>=0.29.1",
+    "tqdm>=4.70.1",
     "transformers>=5.19",
     "uvicorn>=0.54.0",
 ]
