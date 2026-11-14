@@ -256,3 +256,62 @@ def test_foreign_reads_an_origin_against_the_host_it_was_sent_to():
     assert not server.foreign("http://127.0.0.1:8765", "127.0.0.1:8765")
     assert server.foreign("http://127.0.0.1:9999", "127.0.0.1:8765")
     assert server.foreign("null", "127.0.0.1:8765")
+
+
+def test_a_vote_is_saved_shown_on_the_result_and_steers_the_search(site):
+    rain = site.file_id(site.files["rain"])
+    asked = {"kind": "text", "text": "rain"}
+    answer = site.page.post("/api/feedback", json={"id": rain, "verdict": -1, "query": asked, "model": "clap"})
+    assert answer.json() == {"vote": -1}
+    assert len((site.data / "feedback.jsonl").read_text().splitlines()) == 1
+    rows = site.page.get("/api/search", params={"model": "clap", "q": "rain"}).json()
+    assert {r["id"]: r["vote"] for r in rows}[rain] == -1
+    steered = site.page.get("/api/search", params={"model": "clap", "q": "rain", "steer": "1"}).json()
+    assert rain not in [r["id"] for r in steered]
+    assert site.page.post("/api/feedback", json={"id": rain, "verdict": 5, "query": asked}).status_code == 400
+
+
+def test_a_file_or_its_folder_can_be_hidden_from_searches_and_shown_again(site):
+    rain = site.file_id(site.files["rain"])
+    shown = lambda: [r["id"] for r in site.page.get("/api/search", params={"model": "clap", "q": "x"}).json()]
+    assert site.page.post("/api/hidden", json={"id": rain, "hide": True}).json()["counts"]["files"] == 1
+    assert rain not in shown()
+    assert [h["id"] for h in site.page.get("/api/hidden").json()["hits"]] == [rain]
+    site.page.post("/api/hidden", json={"id": rain, "hide": False})
+    assert rain in shown()
+    site.page.post("/api/hidden", json={"id": rain, "hide": True, "folder": True})
+    assert shown() == []
+    folders = site.page.get("/api/hidden").json()["folders"]
+    assert [(f["name"], f["files"]) for f in folders] == [("lib", 2)]
+    site.page.post("/api/hidden", json={"show_folder": folders[0]["folder"]})
+    assert len(shown()) == 2
+    assert site.files["rain"].is_file() and site.files["wind"].is_file()  # hiding never touches a file
+
+
+def test_a_mood_is_saved_tidied_and_removed(site):
+    saved = site.page.post("/api/moods", json={"name": "stormy", "description": "  heavy   rain "}).json()
+    assert {"name": "stormy", "description": "heavy rain"} in saved
+    assert site.page.post("/api/moods", json={"name": "", "description": "x"}).status_code == 400
+    assert all(m["name"] != "stormy" for m in site.page.delete("/api/moods/stormy").json())
+
+
+def test_a_file_is_played_drawn_and_revealed_by_its_id_and_not_once_it_is_gone(site, monkeypatch):
+    rain = site.file_id(site.files["rain"])
+    heard = site.page.get(f"/audio/{rain}")
+    assert heard.headers["content-type"] == "audio/wav" and heard.content == site.files["rain"].read_bytes()
+    stored = site.page.get("/api/outlines", params={"ids": f"{rain},999,abc"}).json()
+    assert list(stored) == [str(rain)] and len(stored[str(rain)]) == 800
+    assert len(site.page.get(f"/api/peaks/{rain}").json()) == 800
+    ran = []
+    monkeypatch.setattr(server.subprocess, "run", lambda command, **how: ran.append(command))  # never the real `open`
+    assert site.page.post(f"/api/reveal/{rain}").status_code == 200
+    assert ran == [["open", "-R", str(site.files["rain"])]]
+    site.files["rain"].unlink()
+    assert site.page.get(f"/audio/{rain}").status_code == 404
+    assert site.page.post(f"/api/reveal/{rain}").status_code == 404
+    assert len(ran) == 1
+
+
+def test_a_library_with_no_songs_offers_none_to_hide(site):
+    body = site.page.get("/api/songs").json()
+    assert body["hits"] == [] and body["counts"] == {"files": 0, "songs": 0}
