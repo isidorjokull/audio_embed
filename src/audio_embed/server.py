@@ -1,9 +1,9 @@
 """The local browser interface: a small server that keeps the models loaded.
 
-Bound to 127.0.0.1 only, and it answers only its own page: a request under any
-other host name is refused, and so is a change (anything but a read) that
-another site sent, told by its Origin header. Audio is served by file id, so only indexed files are
-reachable; a generated clip is served by its clip id, from the clip cache only.
+Bound to 127.0.0.1 only. A request sent under another host name is refused; so is
+any request a browser says came from another site, other than opening the page,
+and any change whose Origin is not the page's own. Audio is served by file id,
+so only indexed files are reachable; a generated clip is served by its clip id, from the clip cache only.
 A file whose original has gone online-only is played from its render when the
 render drive is connected. The library is never written to, with one exception:
 a generated clip the user keeps is added to the folder marked for that (see
@@ -417,17 +417,30 @@ def foreign(origin: str | None, host: str) -> bool:
     return origin is not None and origin != f"http://{host}"
 
 
+def elsewhere(site: str | None) -> bool:
+    """Whether the browser says a request came from another site. A sender that does not say
+    (a script, an older browser) passes."""
+    return site is not None and site not in ("same-origin", "none")
+
+
 class OwnPageOnly:
-    """Refuses a change (anything but a read) that another site sent. Browsers always send an Origin
-    on a cross-site post; a script on this Mac sends none and is let through."""
+    """Refuses what another site sent. A change (anything but GET or HEAD) is refused when its Origin
+    is not the page's own; any request a browser says came from another site is refused too, except
+    opening the page itself from a link. A script on this Mac sends none of these headers and passes."""
 
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and scope["method"] not in ("GET", "HEAD"):
+        if scope["type"] == "http":
             headers = Headers(scope=scope)
-            if foreign(headers.get("origin"), headers.get("host", "")):
+            method, path = scope["method"], scope["path"]
+            opening = (
+                method == "GET" and path == "/"
+                and headers.get("sec-fetch-mode") == "navigate" and headers.get("sec-fetch-dest") == "document"
+            )
+            changing_from_afar = method not in ("GET", "HEAD") and foreign(headers.get("origin"), headers.get("host", ""))
+            if changing_from_afar or (elsewhere(headers.get("sec-fetch-site")) and not opening):
                 answer = error("This page can only be used from the address it was opened at.", 403)
                 return await answer(scope, receive, send)
         await self.app(scope, receive, send)
@@ -503,7 +516,7 @@ def create_app(db_path: Path) -> Starlette:
         return hits_json(matrix, model, hits, sounds=sounds, root=library.root(matrix), heard=heard, estimated=library.guessed(matrix))
 
     def page(request):
-        return FileResponse(PAGE, headers={"Cache-Control": "no-store"})
+        return FileResponse(PAGE, headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
 
     def library_info(request):
         matrices = library.matrices()

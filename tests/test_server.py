@@ -37,7 +37,10 @@ def write_wav(path: Path, pitch: float = 440, seconds: float = 1.0) -> Path:
 
 @pytest.fixture
 def site(tmp_path, monkeypatch):
-    """A library of a few files, indexed, with the page's server over it."""
+    """A library of a few files, indexed, with the page's server over it.
+
+    Every TestClient is made with base_url="http://127.0.0.1", because the server refuses any other host name.
+    """
     lib = tmp_path / "lib"
     files = {
         "rain": write_wav(lib / "rain.wav", 300),
@@ -256,6 +259,40 @@ def test_foreign_reads_an_origin_against_the_host_it_was_sent_to():
     assert not server.foreign("http://127.0.0.1:8765", "127.0.0.1:8765")
     assert server.foreign("http://127.0.0.1:9999", "127.0.0.1:8765")
     assert server.foreign("null", "127.0.0.1:8765")
+
+
+def test_elsewhere_reads_what_the_browser_says_about_where_a_request_came_from():
+    assert not server.elsewhere(None)
+    assert not server.elsewhere("same-origin")
+    assert not server.elsewhere("none")
+    assert server.elsewhere("cross-site")
+    assert server.elsewhere("same-site")
+
+
+@pytest.mark.parametrize("came_from", ["cross-site", "same-site"])
+def test_another_site_cannot_read_or_play_anything(site, came_from):
+    rain = site.file_id(site.files["rain"])
+    for address in (f"/audio/{rain}", f"/api/peaks/{rain}", "/api/library", "/api/search?model=clap&q=x"):
+        assert site.page.get(address, headers={"Sec-Fetch-Site": came_from}).status_code == 403
+
+
+@pytest.mark.parametrize("came_from", ["same-origin", "none"])
+def test_the_page_and_a_typed_address_may_read(site, came_from):
+    assert site.page.get("/api/library", headers={"Sec-Fetch-Site": came_from}).status_code == 200
+
+
+def test_a_link_on_another_site_opens_the_page_but_cannot_frame_it(site):
+    link = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+    opened = site.page.get("/", headers=link)
+    assert opened.status_code == 200 and opened.headers["x-frame-options"] == "DENY"
+    assert site.page.get("/", headers={**link, "Sec-Fetch-Dest": "iframe"}).status_code == 403
+    assert site.page.get("/api/library", headers=link).status_code == 403
+
+
+def test_another_site_cannot_post_even_without_an_origin(site):
+    answer = site.page.post("/api/moods", json={"name": "planted", "description": "x"}, headers={"Sec-Fetch-Site": "cross-site"})
+    assert answer.status_code == 403
+    assert all(m["name"] != "planted" for m in site.page.get("/api/moods").json())
 
 
 def test_a_vote_is_saved_shown_on_the_result_and_steers_the_search(site):
