@@ -15,8 +15,9 @@ The one place a question for the user is kept. Each has a recommendation. When o
 12. **Found in old notes with the context lost:** "~5k `.ogg` removal confirm", "9 listening copies", 138 online-only files under Exports to make available offline. Do any still matter?
 13. **Safari has never been tried.** Do you use it for this page? If not, the README says "Chrome only" and this closes.
 14. **What comes next:** more generating features, or a return to search (re-measure steering on the 252 votes, better filters)?
-15. **May this file and the plan beside it be public?** The repository is on GitHub. Both name folders of yours and say what was found wrong. `CLAUDE.md` was taken out of the public history once for that kind of reason. Until you say, branch `harden` is not pushed.
+15. **May this file and the plan beside it be public?** This one blocks merging `harden` into `main`. The repository is on GitHub. Both documents name folders of yours, the external drive and the stray files in `data/`, and say what was found wrong. `CLAUDE.md` was taken out of the public history once for that kind of reason. Three ways: publish as they are; take the names out first (recommended: the questions lose nothing an agent cannot count again from the index); or keep both off GitHub like `CLAUDE.md`, with no history. Until you say, `harden` is neither merged nor pushed.
 16. **If Stable Audio 3 ever starts helper programs of its own, Stop would wait for them to finish.** It does not today, so nothing was changed in the tool; only the test's stand-in was made to behave like the real program. Say if you would rather Stop end everything a run started (it needs care so that Ctrl+C on the server still ends a run).
+17. **A link on another site can open the page on any view.** The page acts on the address it is opened at, so such a link can start a search, open the duplicate finder (which reads every file once) or open the generate panel, as if you had typed the address. It cannot change or read anything. Recommendation: when the page is opened from another site, start at the home view and ignore the rest of the address. Small; say if you want it.
 
 ## Settled
 

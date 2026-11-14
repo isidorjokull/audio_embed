@@ -12,6 +12,18 @@
 
 Written 2026-11-14 from: the 44 commits, `.remember/` session notes of 2026-10-08 to 2026-10-27, the memory directory, the SDD ledger of the inpainting build, every file under `docs/`, `server.py` and `cli.py` read in full, both test suites run (259 fast and 12 page tests pass on `bf0d9e6`), and three probes described where they are used.
 
+## What happened when this plan was run (2026-11-14)
+
+Carried out the same day, on branch `harden` (not merged, not pushed: see question 15 in `docs/open-questions.md`).
+
+- Task 1: `main` pushed at `7a71147`; the three stale branches deleted.
+- Tasks 2 to 6: done as written, each reviewed.
+- Task 7: done; the section is in `CLAUDE.md`.
+- **The plan was wrong in one place.** Task 2's rule let every read through. The whole-branch review showed that a page on another site could still make the server convert audio, run the text model and hash the library, play library files in its own page, and show this page inside a frame. Fixed: the server now also refuses any request a browser says came from another site (`Sec-Fetch-Site`), other than opening the page, and refuses to be framed.
+- **Two older faults turned up along the way and were fixed.** The test of Stop passed or failed by timing (its stand-in was a shell with a child). And the "no models" tests asked for the real CLAP model once per run, from a warm-up thread that outlived its test; a library now keeps the loader it was made with, and asking for a real model in a test is an error.
+- Also changed after review: `index` on a mistyped folder and `generator` with no options no longer make an index; the hook finds `uv` from a bare PATH and runs the page tests for any change under `src/audio_embed/`.
+- Tests at the end: 287 fast, 12 page.
+
 ---
 
 # Part 1: Review of how the work has been done
