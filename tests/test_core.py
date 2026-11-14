@@ -1287,3 +1287,16 @@ def test_only_a_command_that_sets_up_makes_a_new_index(tmp_path):
     cli.open_index(db, create=True)
     assert db.is_file()
     cli.open_index(db, create=False)  # there now, so it opens
+
+
+@pytest.mark.parametrize("command", [["search", "rain"], ["labels"], ["generator"], ["index", "no-such-folder"]])
+def test_a_command_that_cannot_run_leaves_no_index_behind(tmp_path, monkeypatch, command):
+    from audio_embed import cli
+
+    db = tmp_path / "data" / "index.db"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["audio-embed", "--db", str(db), *command])
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    assert stopped.value.code not in (0, None)
+    assert not db.parent.exists()

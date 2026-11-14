@@ -352,3 +352,35 @@ def test_a_file_is_played_drawn_and_revealed_by_its_id_and_not_once_it_is_gone(s
 def test_a_library_with_no_songs_offers_none_to_hide(site):
     body = site.page.get("/api/songs").json()
     assert body["hits"] == [] and body["counts"] == {"files": 0, "songs": 0}
+
+
+def test_likely_songs_are_listed_cleared_or_hidden_and_never_deleted(site):
+    live = write_wav(site.lib / "x (live).wav", 220, seconds=60)
+    site.reindex()
+    page = TestClient(server.create_app(site.data / "index.db"), base_url="http://127.0.0.1")
+    live_id = site.file_id(live)
+    listed = page.get("/api/songs").json()
+    assert [hit["id"] for hit in listed["hits"]] == [live_id] and listed["counts"]["songs"] == 1
+    assert page.post("/api/songs", json={"id": live_id}).json()["counts"]["songs"] == 0
+    assert page.get("/api/songs").json()["hits"] == []
+
+    other = write_wav(site.lib / "y (live).wav", 330, seconds=60)
+    site.reindex()
+    page = TestClient(server.create_app(site.data / "index.db"), base_url="http://127.0.0.1")
+    other_id = site.file_id(other)
+    assert [hit["id"] for hit in page.get("/api/songs").json()["hits"]] == [other_id]  # the one said not to be a song stays off
+    assert page.post("/api/songs", json={"hide_all": True}).json()["counts"]["files"] == 1
+    found = page.get("/api/search", params={"model": "clap", "q": "x", "k": 100}).json()
+    assert other_id not in [hit["id"] for hit in found] and live_id in [hit["id"] for hit in found]
+    assert other.exists() and live.exists()
+
+
+def test_a_collection_is_revealed_only_once_it_has_a_folder(site, monkeypatch):
+    ran = []
+    monkeypatch.setattr(server.subprocess, "run", lambda command, **how: ran.append(command))  # never the real `open`
+    assert site.page.post("/api/collections/Picks/reveal").status_code == 404
+    assert ran == []
+    rain = site.file_id(site.files["rain"])
+    site.page.post("/api/collections/Picks", json={"id": rain, "keep": True})
+    assert site.page.post("/api/collections/Picks/reveal").status_code == 200
+    assert ran == [["open", str(site.data / "collections" / "Picks")]]

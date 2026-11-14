@@ -265,7 +265,10 @@ def cmd_serve(args, store: Store) -> None:
 def open_index(db: Path, create: bool) -> Store:
     """Open the index; only a command that sets up may make one that does not exist yet."""
     if not create and not db.is_file():
-        sys.exit(f"No index at {db}. Run this from the project folder, or give the index with --db PATH.")
+        sys.exit(
+            f'No index at {db}. Make one with "audio-embed index FOLDER", '
+            "run this from the project folder, or give the index with --db PATH."
+        )
     return Store(db)
 
 
@@ -332,4 +335,7 @@ def main() -> None:
     p.add_argument("--no-open", action="store_true", help="do not open the browser")
 
     args = parser.parse_args()
-    args.fn(args, open_index(args.db, create=args.fn in (cmd_index, cmd_generator)))
+    if args.fn is cmd_index and not args.folder.resolve().is_dir():
+        sys.exit(f"not a folder: {args.folder.resolve()}")
+    makes_one = args.fn is cmd_index or (args.fn is cmd_generator and (args.sa3 or args.keep_in))
+    args.fn(args, open_index(args.db, create=bool(makes_one)))

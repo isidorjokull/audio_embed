@@ -347,7 +347,7 @@ git config core.hooksPath hooks   # once per clone
 
 The first set of tests is fast and loads no models; the second drives the page and is left out of
 the first on purpose. The last line makes git run both before every commit (the page tests only
-when the page, the server or the generator has changed), so a commit that breaks a test is
+when something under `src/audio_embed/` or the page tests themselves have changed), so a commit that breaks a test is
 refused. The code is in `src/audio_embed/`, one concern per
 module, with the whole page in `web/index.html`.
 

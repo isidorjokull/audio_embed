@@ -1,8 +1,11 @@
 #!/bin/sh
 # Run by git before every commit, once `git config core.hooksPath hooks` has been set (see the README).
-# The fast tests always; the page in headless Chrome as well when the page or what serves it has changed.
+# The fast tests always; the page in headless Chrome as well when anything the page runs on has changed.
+# It tests the files as they are in the folder, not only what is staged, so a new file that was not added passes here and fails elsewhere.
+# The page tests are skipped, not failed, on a Mac without Google Chrome.
 set -e
+PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 uv run pytest -q
-if git diff --cached --name-only | grep -qE '^src/audio_embed/(web/|server\.py|generate\.py)'; then
+if git diff --cached --name-only | grep -qE '^(src/audio_embed/|tests/test_page\.py)'; then
     uv run pytest -q -m page
 fi
