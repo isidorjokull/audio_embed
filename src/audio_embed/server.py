@@ -242,7 +242,7 @@ class Library:
             return sounds[clap.paths.index(sample)]
         embedder = self.embedder(classify.MODEL)
         with self._model_lock:
-            vecs = embed_file(embedder, clip)[2]
+            vecs = embed_file(embedder, clip)
         if not len(vecs):
             return None
         return self.categories[classify.assign(search.unit_mean(vecs)[None], self._category_vectors)[0]][0]

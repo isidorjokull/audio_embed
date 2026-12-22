@@ -2,6 +2,10 @@
 
 import os
 import sys
+from collections import deque
+from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +17,15 @@ from .store import Store
 
 # Optional, next to the index: {"/some/folder": {"source": "foley"}} labels everything under a folder.
 LOCATIONS = "locations.json"
+# How many files are decoded at once, so the model does not wait for ffmpeg between short files.
+READERS = 6
+# Decoding ahead stops at about this much decoded audio; a file that is larger by itself is read alone.
+READ_AHEAD_BYTES = 1024**3
+# How much larger a file gets when decoded to 48 kHz mono float: a generous guess from its size on disk.
+DECODED_GROWTH = {".mp3": 12, ".m4a": 12, ".ogg": 12, ".opus": 12}
+DECODED_GROWTH_OTHER = 4
+# Files are embedded together once they hold this many batches of windows between them.
+POOL_BATCHES = 8
 
 
 def load_embedder(name: str):
@@ -26,26 +39,95 @@ def load_embedder(name: str):
     return models.load(name)
 
 
-def embed_file(embedder, path: Path, key: bool = False):
-    """Returns (duration_s, spans in seconds, vectors, waveform outline, estimated key) for a file.
+@dataclass
+class Heard:
+    """A decoded file."""
 
-    Spans and vectors cover the non-silent windows; the outline covers the whole file.
-    The key is estimated only when `key` is set (see keys.estimate), and is None otherwise.
+    samples: np.ndarray  # mono, at the model's sample rate
+    spans: list[tuple[int, int]]  # the non-silent windows, in samples
+    levels: np.ndarray  # the waveform outline of the whole file
+
+
+def read_file(path: Path, sr: int, window_s: float) -> Heard:
+    samples = audio.decode(path, sr)
+    spans = [(a, b) for a, b in audio.window_spans(len(samples), sr, window_s) if not audio.is_silent(samples[a:b])]
+    return Heard(samples, spans, audio.outline(samples))
+
+
+def read_ahead(embedder, files: Iterable[tuple[Path, int]]) -> Iterator[tuple[Path, Heard | RuntimeError]]:
+    """Decode (path, size on disk) files several at a time, and give them back in order.
+
+    A file that cannot be read comes back with its error. No more is decoded ahead than READ_AHEAD_BYTES.
     """
-    samples = audio.decode(path, embedder.sr)
-    spans = [
-        (a, b)
-        for a, b in audio.window_spans(len(samples), embedder.sr, embedder.window_s)
-        if not audio.is_silent(samples[a:b])
+    files = iter(files)
+    waiting = deque()
+    held = 0
+
+    def upcoming():
+        for path, size in files:
+            return path, size * DECODED_GROWTH.get(path.suffix.lower(), DECODED_GROWTH_OTHER)
+        return None
+
+    with ThreadPoolExecutor(READERS) as pool:
+        try:
+            following = upcoming()
+            while waiting or following:
+                while following and len(waiting) < 2 * READERS and (not waiting or held + following[1] <= READ_AHEAD_BYTES):
+                    path, cost = following
+                    waiting.append((path, cost, pool.submit(read_file, path, embedder.sr, embedder.window_s)))
+                    held += cost
+                    following = upcoming()
+                path, cost, reading = waiting.popleft()
+                try:
+                    heard = reading.result()
+                except RuntimeError as e:
+                    heard = e
+                held -= cost
+                yield path, heard
+        finally:
+            for _, _, reading in waiting:
+                reading.cancel()
+
+
+def embed_heard(embedder, files: list[Heard]) -> list[np.ndarray | RuntimeError]:
+    """The vectors of each file's windows, or the error of a file that could not be embedded.
+
+    Most files are a single window, so windows of different files share a batch. They go in order
+    of length, because a model may pad a batch to its longest window.
+    """
+    windows = [(f, w, heard.samples[a:b]) for f, heard in enumerate(files) for w, (a, b) in enumerate(heard.spans)]
+    windows.sort(key=lambda window: len(window[2]))
+    vecs: list[list] = [[None] * len(heard.spans) for heard in files]
+    errors: dict[int, RuntimeError] = {}
+
+    def embed(batch) -> None:
+        try:
+            found = embedder.embed_audio([samples for _, _, samples in batch])
+        except RuntimeError as e:
+            if len(batch) == 1:
+                errors[batch[0][0]] = e
+                return
+            # One at a time, so only the file at fault fails.
+            for window in batch:
+                embed([window])
+            return
+        for (f, w, _), vec in zip(batch, found, strict=True):
+            vecs[f][w] = vec
+
+    for i in range(0, len(windows), embedder.batch_size):
+        embed(windows[i : i + embedder.batch_size])
+    return [
+        errors[f] if f in errors else np.stack(found) if found else np.zeros((0, 0), dtype=np.float32)
+        for f, found in enumerate(vecs)
     ]
-    batches = [
-        embedder.embed_audio([samples[a:b] for a, b in spans[i : i + embedder.batch_size]])
-        for i in range(0, len(spans), embedder.batch_size)
-    ]
-    vecs = np.concatenate(batches) if batches else np.zeros((0, 0), dtype=np.float32)
-    seconds = [(a / embedder.sr, b / embedder.sr) for a, b in spans]
-    found = keys.estimate(samples, embedder.sr) if key else None
-    return len(samples) / embedder.sr, seconds, vecs, audio.outline(samples), found
+
+
+def embed_file(embedder, path: Path) -> np.ndarray:
+    """One vector per non-silent window of a file."""
+    found = embed_heard(embedder, [read_file(path, embedder.sr, embedder.window_s)])[0]
+    if isinstance(found, RuntimeError):
+        raise found
+    return found
 
 
 def index_path(store: Store) -> Path:
@@ -89,21 +171,45 @@ def index_folder(store: Store, embedder, root: Path, tag: str | None = None) -> 
         + (f", {online} online-only" if online else "")
     )
 
+    stats = dict(todo)
     failed = []
     seconds = 0.0
-    for path, stat in tqdm(todo, desc=embedder.name, unit="file", disable=not todo):
-        # Estimated once per version of a file, by whichever model reaches it first.
-        stamp = (stat.st_size, stat.st_mtime)
-        try:
-            duration, spans, vecs, levels, found = embed_file(embedder, path, key=estimated.get(names[path]) != stamp)
-        except RuntimeError as e:
-            failed.append((path, str(e)))
-            continue
-        store.put(embedder.name, names[path], stat.st_size, stat.st_mtime, duration, spans, vecs)
-        outlines.put(names[path], stat.st_size, stat.st_mtime, levels)
-        if estimated.get(names[path]) != stamp:
-            estimates.put(names[path], stat.st_size, stat.st_mtime, found)
-        seconds += duration
+    bar = tqdm(total=len(todo), desc=embedder.name, unit="file", disable=not todo)
+
+    def finish(ready: list[tuple[Path, Heard]]) -> None:
+        nonlocal seconds
+        for (path, heard), vecs in zip(ready, embed_heard(embedder, [heard for _, heard in ready])):
+            bar.update()
+            if isinstance(vecs, RuntimeError):
+                failed.append((path, str(vecs)))
+                continue
+            name, stamp = names[path], (stats[path].st_size, stats[path].st_mtime)
+            duration = len(heard.samples) / embedder.sr
+            spans = [(a / embedder.sr, b / embedder.sr) for a, b in heard.spans]
+            # Estimated once per version of a file, by whichever model reaches it first. Not in the
+            # reading threads: Essentia runs one at a time whatever thread it is called from.
+            new = estimated.get(name) != stamp
+            found = keys.estimate(heard.samples, embedder.sr) if new else None
+            store.put(embedder.name, name, *stamp, duration, spans, vecs)
+            outlines.put(name, *stamp, heard.levels)
+            if new:
+                estimates.put(name, *stamp, found)
+            seconds += duration
+
+    ready = []
+    with bar:
+        for path, heard in read_ahead(embedder, ((path, stat.st_size) for path, stat in todo)):
+            if isinstance(heard, RuntimeError):
+                bar.update()
+                failed.append((path, str(heard)))
+                continue
+            ready.append((path, heard))
+            windows = sum(len(h.spans) for _, h in ready)
+            # The size counts too: silent files have no windows, but are held all the same.
+            if windows >= POOL_BATCHES * embedder.batch_size or sum(h.samples.nbytes for _, h in ready) >= READ_AHEAD_BYTES:
+                finish(ready)
+                ready = []
+        finish(ready)
     if todo:
         print(f"[{embedder.name}] embedded {seconds / 3600:.2f} h of audio")
     if tag:
@@ -123,7 +229,6 @@ def render_files(library: renders.Renders, paths: list[str], jobs: int = 6) -> N
     since their render are dropped, so no file is ever played from an older version of itself.
     """
     from collections import Counter
-    from concurrent.futures import ThreadPoolExecutor
 
     from tqdm import tqdm
 

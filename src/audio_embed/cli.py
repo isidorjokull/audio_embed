@@ -101,7 +101,7 @@ def cmd_similar(args, store: Store) -> None:
         query = search.file_vector(matrix, str(path))
         if query is None:
             # Not in the index: embed it now.
-            vecs = embed_file(load_embedder(name), path)[2]
+            vecs = embed_file(load_embedder(name), path)
             if not len(vecs):
                 sys.exit(f"{path} is silent")
             query = search.unit_mean(vecs)

@@ -1,10 +1,12 @@
+import subprocess
 import wave
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from audio_embed import audio, search
-from audio_embed.indexing import index_folder
+from audio_embed.indexing import embed_file, index_folder
 from audio_embed.store import Store
 
 SR = 1000
@@ -181,6 +183,102 @@ def test_index_is_incremental_and_prunes_deleted_files(tmp_path):
     (lib / "two.wav").unlink()
     index_folder(store, embedder, lib)
     assert store.load("fake").paths == [str(lib / "one.wav")]
+
+
+class LoudnessEmbedder(FakeEmbedder):
+    """A window's vector tells its length and loudness, so a mix-up between files shows. Keeps the size of each batch."""
+
+    batch_size = 4
+
+    def __init__(self, refuses=None):
+        super().__init__()
+        self.batches = []
+        self.refuses = refuses  # a window of this many samples cannot be embedded
+
+    def embed_audio(self, windows):
+        self.batches.append([len(w) for w in windows])
+        if self.refuses in self.batches[-1]:
+            raise RuntimeError("out of memory")
+        return np.stack([unit(1, len(w) / 8000, 10 * float(np.abs(w).max())) for w in windows])
+
+
+def test_short_files_are_embedded_together_and_each_gets_its_own_vectors(tmp_path):
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    lengths = [0.9, 0.2, 2.5, 0.4, 0.8, 0.3, 0.7]
+    for i, seconds in enumerate(lengths):
+        write_wav(lib / f"{i}.wav", 1, seconds=seconds)
+    together, alone = LoudnessEmbedder(), LoudnessEmbedder()
+    store = Store(tmp_path / "index.db")
+    index_folder(store, together, lib)
+    assert [len(b) for b in together.batches] == [4, 4]  # 8 windows from 7 files
+    assert sum(together.batches, []) == sorted(sum(together.batches, []))  # like lengths together: little padding
+
+    matrix = store.load("fake")
+    assert matrix.paths == [str(lib / f"{i}.wav") for i in range(7)]
+    for i, path in enumerate(matrix.paths):
+        np.testing.assert_allclose(matrix.vecs[matrix.file_idx == i], embed_file(alone, Path(path)), atol=1e-3)
+    assert matrix.starts[matrix.file_idx == 2].tolist() == [0.0, 1.0]
+
+
+def test_a_window_that_cannot_be_embedded_fails_only_its_own_file(tmp_path, capsys):
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    for i, seconds in enumerate([0.5, 0.25, 0.75]):
+        write_wav(lib / f"{i}.wav", 1, seconds=seconds)
+    (lib / "broken.wav").write_bytes(b"not audio at all")
+    store = Store(tmp_path / "index.db")
+    index_folder(store, LoudnessEmbedder(refuses=2000), lib)
+    assert store.load("fake").paths == [str(lib / "0.wav"), str(lib / "2.wav")]
+    failed = capsys.readouterr().err
+    assert "1.wav: out of memory" in failed and "broken.wav: ff" in failed and failed.count("FAILED") == 2
+
+    index_folder(store, LoudnessEmbedder(), lib)  # a failure is not recorded, so it is tried again
+    assert len(store.load("fake").paths) == 3
+
+
+def test_a_silent_file_is_indexed_without_vectors(tmp_path):
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    write_wav(lib / "one.wav", 1, seconds=0.5)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-t", "0.5",
+                    str(lib / "silent.wav")], check=True)
+    store = Store(tmp_path / "index.db")
+    index_folder(store, LoudnessEmbedder(), lib)
+    assert set(store.indexed("fake")) == {str(lib / "one.wav"), str(lib / "silent.wav")}
+    assert store.load("fake").paths == [str(lib / "one.wav")]
+
+
+def test_files_waiting_to_be_embedded_are_let_go_at_the_memory_limit(tmp_path, monkeypatch):
+    from audio_embed import indexing
+
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    for i in range(3):
+        write_wav(lib / f"{i}.wav", 1, seconds=0.5)
+    monkeypatch.setattr(indexing, "READ_AHEAD_BYTES", 16_000)  # one of these files, decoded
+    embedder = LoudnessEmbedder()
+    index_folder(Store(tmp_path / "index.db"), embedder, lib)
+    assert embedder.batches == [[4000], [4000], [4000]]
+
+
+def test_reading_ahead_stops_at_the_memory_limit(monkeypatch):
+    from audio_embed import indexing
+
+    monkeypatch.setattr(indexing, "READ_AHEAD_BYTES", 100)
+    monkeypatch.setattr(indexing, "read_file", lambda path, *_: path)
+    started = []
+
+    def files(sizes):
+        for i, size in enumerate(sizes):
+            started.append(i)
+            yield Path(f"{i}.wav"), size
+
+    # 10 bytes on disk count as 40 decoded, so two files fit; one that is too big alone is read on its own.
+    reads = indexing.read_ahead(FakeEmbedder(), files([10, 10, 10, 1000, 10]))
+    path, heard = next(reads)
+    assert path == heard == Path("0.wav") and len(started) <= 3
+    assert [p.name for p, _ in reads] == ["1.wav", "2.wav", "3.wav", "4.wav"]
 
 
 def test_a_folder_spelled_two_ways_is_indexed_once(tmp_path):
