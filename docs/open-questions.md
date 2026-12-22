@@ -17,6 +17,7 @@ The one place a question for the user is kept. Each has a recommendation. When o
 14. **What comes next:** more generating features, or a return to search (re-measure steering on the 252 votes, better filters)?
 16. **If Stable Audio 3 ever starts helper programs of its own, Stop would wait for them to finish.** It does not today, so nothing was changed in the tool; only the test's stand-in was made to behave like the real program. Say if you would rather Stop end everything a run started (it needs care so that Ctrl+C on the server still ends a run).
 17. **A link on another site can open the page on any view.** The page acts on the address it is opened at, so such a link can start a search, open the duplicate finder (which reads every file once) or open the generate panel, as if you had typed the address. It cannot change or read anything. Recommendation: when the page is opened from another site, start at the home view and ignore the rest of the address. Small; say if you want it.
+21. **Merge and push `library-updates`?** Newer torch, transformers, starlette and others, and the write-up of the CLAP 2 trial. Recommendation: yes. The real models give the same vectors as before on 200 files, and both test suites pass.
 
 ## Settled
 
@@ -27,3 +28,4 @@ The one place a question for the user is kept. Each has a recommendation. When o
 - **15. May the list of questions and the plan be public?** Yes, with the names of folders and of the drive taken out ("go ahead with all", 2026-12-22). Done in every unpushed commit; the originals are kept on this Mac only, under `refs/private/`.
 - **19. Is the note of a sampled instrument a key?** Yes ("go ahead, merge, push and run the labels", 2026-12-22): "Steinway_A#5" is under A#.
 - **20. Merge and push `harden`, `batch-indexing` and `key-detection`?** Yes (the same answer, 2026-12-22).
+- **Try CLAP 2?** Tried on 2,165 files ("Trial CLAP 2", 2026-12-22) and not adopted: it finds the right kind of sound less often than the CLAP in use. `docs/research/2026-12-22-clap-2-trial.md`.
