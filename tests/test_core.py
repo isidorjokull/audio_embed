@@ -453,7 +453,6 @@ def test_key_needs_an_accidental_a_mode_or_brackets():
     assert keys("Pad Bbmin soft.wav") == {"Bbm"}
     assert keys("Sub [F].wav") == {"F"}
     assert keys("Ambiance New A.wav") == set()  # a take name, not a key
-    assert keys("violin_D#3_forte.wav") == set()  # a note of a sampled instrument
 
 
 def test_a_mode_written_as_a_word_of_its_own_counts():
@@ -808,6 +807,32 @@ def test_estimates_are_stored_per_file_version_and_only_sure_ones_are_used(tmp_p
     again = Keys(tmp_path / "keys.db")
     assert again.stamps() == {"/lib/pad.wav": (100, 1.5), "/lib/hiss.wav": (50, 2.5), "/lib/silence.wav": (10, 3.5)}
     assert again.sure() == {"/lib/pad.wav": "Am"}
+
+
+@pytest.mark.parametrize("name, key", [
+    ("Steinway_A#5_Dyn1_RR2.wav", {"A#"}),
+    ("SD_808_Bass_Gargle_Eb3.wav", {"Eb"}),
+    ("NR-Organ_BassFlute_Ambient_A-1.wav", {"A"}),  # "Ambient" is not the chord Am
+    ("TB-303_Multi_Res-B2-F90B.wav", {"B"}),
+    ("C#3.wav", {"C#"}),
+    ("violin_Cs4_025_piano_arco-normal.mp3", {"C#"}),
+    ("mandolin_G5_very-long_piano_tremolo.mp3", {"G"}),
+    ("07 Bass SDS800 Tuned A G#0.wav", {"G#"}),  # tape A, note G#
+    # A choir: the chord, and which voice sings it.
+    ("D_B1 Aux-St.wav", set()),
+    ("C min7_B2 Aux-St.wav", set()),
+    ("am_3_B1 Aux-St.wav", set()),
+    ("Em_3_B1 Aux-St.wav", {"Em"}),
+    # A key in the name wins over a note, and several notes are no one key.
+    ("Reese F# Minor C2.wav", {"F#m"}),
+    ("Riser C1 to G2.wav", set()),
+    ("Take B12.wav", set()),
+    ("SDS800.wav", set()),
+])
+def test_the_note_of_a_sampled_instrument_is_read_from_its_name(name, key):
+    from audio_embed.labels import from_path
+
+    assert {value for kind, value in from_path(Path("/lib") / name) if kind == "key"} == key
 
 
 def test_indexing_estimates_a_key_once_and_the_keys_command_fills_in_the_rest(tmp_path, capsys, monkeypatch):

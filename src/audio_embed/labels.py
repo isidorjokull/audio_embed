@@ -99,6 +99,14 @@ ONE_SHOT = re.compile(r"one[\s_-]?shots?", re.I)
 # letter is too often a take name. A bare letter in square brackets does count.
 KEY = re.compile(r"([A-G])([#b]?)(m|min|minor|maj|major)?")
 MODE_WORDS = {"min", "minor", "maj", "major"}
+# A note with its octave, as sampled instruments are named: "Steinway_A#5_Dyn1", "Organ_Close_C-2".
+NOTE = re.compile(r"(?<![^\W_])([A-G][#b]?)-?[0-8](?![^\W_]|#)")
+# In a choir's files A1, A2, B1 and B2 are altos and basses, and the name also says the chord they
+# sing: "D_B1", "C min7_B2". Beside a chord, those four are not read as notes.
+VOICE = re.compile(r"(?<![^\W_])[AB][12](?![^\W_]|#)")
+CHORD = re.compile(r"(?<![^\W_])(?:[A-G][#b]?(?:m|min|maj|sus|dim|aug|add)?\d*|[a-g]m\d*)(?![^\W_]|#)")
+# The orchestral samples below spell a sharp with an s: "violin_Cs4_025_piano_arco-normal".
+ORCHESTRAL_NOTE = re.compile(r"^[a-z-]+_([A-G])(s?)\d_[^_]+_")
 BOILERPLATE = re.compile(
     r"www\.|https?:|@|\(c\)|©|copyright|distributed|all rights|(designed|modified|recorded|made) (by|on|with)", re.I
 )
@@ -147,7 +155,17 @@ def _keys(stem: str) -> set[str]:
         if match and (bracketed or match[2] or mode):
             minor = mode in ("m", "min", "minor")
             found.add(match[1] + match[2] + ("m" if minor else ""))
-    return found
+    return found or _note(stem)
+
+
+def _note(stem: str) -> set[str]:
+    """The one note a sampled instrument's name gives, without its octave; nothing if it gives several."""
+    if match := ORCHESTRAL_NOTE.match(stem):
+        return {match[1] + ("#" if match[2] else "")}
+    if VOICE.search(stem) and CHORD.search(NOTE.sub(" ", stem)):
+        stem = VOICE.sub(" ", stem)
+    notes = set(NOTE.findall(stem))
+    return notes if len(notes) == 1 else set()
 
 
 def from_path(path: Path) -> Labels:

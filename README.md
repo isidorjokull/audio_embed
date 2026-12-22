@@ -173,8 +173,8 @@ To change the automatic sound categories, put your own list in `data/categories.
 
 ## Estimated keys
 
-The key filter lists the key in a file's name where there is one. For a file whose name gives
-none, it uses the key [Essentia](https://essentia.upf.edu) hears in the first 30 seconds of its
+The key filter lists the key in a file's name where there is one. The note of a sampled
+instrument counts too: "Steinway_A#5" is under A#. For a file whose name gives none, it uses the key [Essentia](https://essentia.upf.edu) hears in the first 30 seconds of its
 audio, but only where Essentia is sure: on files with a key in their name, those sure guesses
 had the root note right about seven times in ten (single notes nine in ten), and major and
 minor are mixed up more often than that. Most drums, foley and noise get no guess at all. A

@@ -98,6 +98,23 @@ margin between the best and second-best key. At 16 kHz (EmbeddingGemma's rate) t
 the same (70% right above 0.85), so the indexer estimates from whichever model's samples it has.
 A key in the name always wins over an estimate.
 
+**Looked at again, 2026-12-22.** Three things were tried on 1,409 files with a key in their name and
+1,289 with a note in it.
+
+- **Notes in names ("Steinway_A#5", "violin_Cs4"): built** (`labels._note`). 3,870 indexed files gain a
+  key and none changes. Where one of them already had a sure estimate, the name gave the same root for
+  1,363 of 1,444 (94%). A choir's files, where B1 and A2 are voices beside a chord, are left alone.
+- **Key profiles learnt from the user's own names: not built** (`scripts/key_learned.py`). Among the
+  surest third of loops and phrases the whole key, major or minor included, is right 57% of the time
+  against 51% today, but the gain is anywhere from -6 to +19 points depending on the packs it is tested
+  on. On sounds under 4 s it was no better where it was sure.
+- **Sounds under half a second get no estimate at all**, 192 of the 1,409. The strongest partial below
+  400 Hz is their root note 82% of the time, but these are nearly all kicks tuned and named by their
+  makers; it was not measured on kicks that are not tuned, and nothing yet tells the two apart.
+
+Only 51% of today's sure estimates have the whole key right on files that state major or minor. A
+detector trained by others on far more music is the untried way to do better on loops.
+
 ---
 
 ## Can Stable Audio 3 follow a tempo?
