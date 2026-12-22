@@ -17,8 +17,6 @@ The one place a question for the user is kept. Each has a recommendation. When o
 14. **What comes next:** more generating features, or a return to search (re-measure steering on the 252 votes, better filters)?
 16. **If Stable Audio 3 ever starts helper programs of its own, Stop would wait for them to finish.** It does not today, so nothing was changed in the tool; only the test's stand-in was made to behave like the real program. Say if you would rather Stop end everything a run started (it needs care so that Ctrl+C on the server still ends a run).
 17. **A link on another site can open the page on any view.** The page acts on the address it is opened at, so such a link can start a search, open the duplicate finder (which reads every file once) or open the generate panel, as if you had typed the address. It cannot change or read anything. Recommendation: when the page is opened from another site, start at the home view and ignore the rest of the address. Small; say if you want it.
-19. **Is the note of a sampled instrument a key?** Branch `key-detection` puts "Steinway_A#5" under A# in the key filter: 3,870 files gain a key. A test from the first day said the opposite, with no reason recorded. Recommendation: yes; the tool already guesses the same thing from the audio for 1,444 of them. After merging, `audio-embed labels` has to run once on the real index for it to show.
-20. **Merge and push `harden`, `batch-indexing` and `key-detection`?** They sit on top of each other. Names of folders and of the drive are out of every commit that is not on GitHub yet. Recommendation: yes, after a look at the two documents.
 
 ## Settled
 
@@ -27,3 +25,5 @@ The one place a question for the user is kept. Each has a recommendation. When o
 - **3. Delete `inpainting`, `generator-plans` and `ideas-2026-10-23` after the merge?** Yes ("go ahead", 2026-11-14). Done, after `git branch --merged main` listed all three.
 - **18. Time the batched indexer with the real models?** Yes ("go ahead", 2026-12-22). Done on 200 files, twice each way: CLAP 25 s before and 9 s after, EmbeddingGemma 41 s and 16 s. Every vector agrees with the old one (cosine 1.000000 at worst) and every window has the same ten nearest.
 - **15. May the list of questions and the plan be public?** Yes, with the names of folders and of the drive taken out ("go ahead with all", 2026-12-22). Done in every unpushed commit; the originals are kept on this Mac only, under `refs/private/`.
+- **19. Is the note of a sampled instrument a key?** Yes ("go ahead, merge, push and run the labels", 2026-12-22): "Steinway_A#5" is under A#.
+- **20. Merge and push `harden`, `batch-indexing` and `key-detection`?** Yes (the same answer, 2026-12-22).
